@@ -41,35 +41,47 @@ object GamePathStore {
 
     fun normalize(path: String?): String? {
         if (path.isNullOrBlank()) return null
-        val dir = File(path).absoluteFile
-        if (dir.name.equals(PatcherViewModel.GAME_CSTRIKE, ignoreCase = true) ||
-            File(dir, "addons/amxmodx").isDirectory
-        ) {
-            return dir.parentFile
-                ?.takeIf { File(it, PatcherViewModel.GAME_CSTRIKE).isDirectory }
-                ?.absolutePath
+        var current: File? = File(path).absoluteFile
+        repeat(6) {
+            val dir = current ?: return@repeat
+            if (File(dir, PatcherViewModel.GAME_CSTRIKE).isDirectory) return dir.absolutePath
+            if (dir.name.equals(PatcherViewModel.GAME_CSTRIKE, ignoreCase = true)) {
+                val parent = dir.parentFile
+                if (parent != null && File(parent, PatcherViewModel.GAME_CSTRIKE).isDirectory) {
+                    return parent.absolutePath
+                }
+            }
+            current = dir.parentFile
         }
-        return dir.takeIf { File(it, PatcherViewModel.GAME_CSTRIKE).isDirectory }?.absolutePath
+        return null
     }
 }
 
 object GamePathResolver {
-    fun resolve(uri: Uri): String? = runCatching {
-        val id = if (DocumentsContract.isTreeUri(uri)) {
+    private fun documentId(uri: Uri): String? = runCatching {
+        if (DocumentsContract.isTreeUri(uri)) {
             DocumentsContract.getTreeDocumentId(uri)
         } else {
             DocumentsContract.getDocumentId(uri)
         }
+    }.getOrNull()
+
+    fun resolveCandidates(uri: Uri, roots: List<String>): List<String> {
+        val id = documentId(uri) ?: return emptyList()
         val separator = id.indexOf(':')
         val provider = if (separator >= 0) id.substring(0, separator) else "primary"
         val relative = if (separator >= 0) id.substring(separator + 1) else id
-        if (relative.isBlank()) return null
-        when (provider) {
-            "raw" -> File(relative).absolutePath
-            "primary" -> File(Environment.getExternalStorageDirectory(), relative).absolutePath
-            else -> File(File("/storage", provider), relative).absolutePath
-        }
-    }.getOrNull()
+        if (relative.isBlank()) return emptyList()
+        if (provider == "raw") return listOf(File(relative).absolutePath)
+        val bases = buildList {
+            add(Environment.getExternalStorageDirectory().absolutePath)
+            add("/sdcard")
+            addAll(roots)
+            if (provider != "primary") add("/storage/$provider")
+        }.distinct()
+        val candidates = bases.map { File(it, relative).absolutePath }.distinct()
+        return candidates.filter { File(it).exists() }.ifEmpty { candidates }
+    }
 
     fun persist(context: Context, uri: Uri) {
         runCatching {

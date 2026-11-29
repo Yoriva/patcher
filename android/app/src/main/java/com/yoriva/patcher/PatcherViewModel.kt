@@ -864,11 +864,14 @@ private fun externalRoot(app: Application): File {
     fun setGamePathFromUri(uri: android.net.Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             val context = getApplication<Application>()
-            val path = GamePathResolver.resolve(uri)
-            val root = GamePathStore.normalize(path)
+            val candidates = GamePathResolver.resolveCandidates(
+                uri,
+                EngineProbe.gameDataRootCandidates(context),
+            )
+            val root = candidates.firstNotNullOfOrNull { GamePathStore.normalize(it) }
             if (root == null) {
                 _gamePathError.value = "The selected folder must be cstrike or contain cstrike. " +
-                    "Selected: ${path ?: uri.toString()}"
+                    "Selected: ${candidates.take(3).joinToString(", ").ifBlank { uri.toString() }}"
                 return@launch
             }
             GamePathResolver.persist(context, uri)
