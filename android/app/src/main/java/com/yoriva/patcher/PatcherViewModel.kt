@@ -858,15 +858,33 @@ private fun externalRoot(app: Application): File {
 
     private val gamePathManager = GamePathManager(app)
     val gamePath: StateFlow<String?> get() = gamePathManager.root
+    private val _gamePathError = MutableStateFlow<String?>(null)
+    val gamePathError: StateFlow<String?> = _gamePathError.asStateFlow()
 
-    fun setGamePath(path: String) {
-        gamePathManager.setRoot(path)
-        onGamePathChanged()
+    fun setGamePathFromUri(uri: android.net.Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val context = getApplication<Application>()
+            val path = GamePathResolver.resolve(uri)
+            val root = GamePathStore.normalize(path)
+            if (root == null) {
+                _gamePathError.value = "The selected folder must be cstrike or contain cstrike. " +
+                    "Selected: ${path ?: uri.toString()}"
+                return@launch
+            }
+            GamePathResolver.persist(context, uri)
+            gamePathManager.setRoot(root, uri.toString())
+            onGamePathChanged()
+        }
     }
 
     fun clearGamePath() {
         gamePathManager.clearRoot()
+        _gamePathError.value = null
         onGamePathChanged()
+    }
+
+    fun dismissGamePathError() {
+        _gamePathError.value = null
     }
 
     private fun onGamePathChanged() {

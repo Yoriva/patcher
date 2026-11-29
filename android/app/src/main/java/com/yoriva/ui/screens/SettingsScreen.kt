@@ -1,4 +1,7 @@
 package com.yoriva.ui.screens
+import android.provider.DocumentsContract
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -58,8 +61,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yoriva.R
 import com.yoriva.patcher.CleanupState
+import com.yoriva.patcher.EngineProbe
 import com.yoriva.patcher.PatcherViewModel
 import com.yoriva.ui.theme.LocalThemeController
+import java.io.File
 import kotlin.math.roundToInt
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -73,9 +78,22 @@ fun SettingsScreen(
     storageGranted: Boolean,
     onRequestStorage: () -> Unit,
 ) {
-    var showGamePathPicker by remember { mutableStateOf(false) }
-    BackHandler(enabled = !showGamePathPicker, onBack = onBack)
+    BackHandler(onBack = onBack)
     val context = LocalContext.current
+    val gamePathPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri -> if (uri != null) vm.setGamePathFromUri(uri) }
+    val engineFilesPath = "/storage/emulated/0/Android/data/${EngineProbe.ENGINE_TEST}/files"
+    val initialGamePathUri = remember {
+        runCatching {
+            if (File(engineFilesPath).isDirectory) {
+                DocumentsContract.buildDocumentUri(
+                    "com.android.externalstorage.documents",
+                    "primary:Android/data/${EngineProbe.ENGINE_TEST}/files",
+                )
+            } else null
+        }.getOrNull()
+    }
     val workers by vm.compileWorkers.collectAsState()
     val patchWorkers by vm.patchWorkers.collectAsState()
     val maxWorkers = vm.maxCompileWorkers()
@@ -93,10 +111,11 @@ fun SettingsScreen(
         busyBulk
     val canClean = cleanupAvailable && !busyCleanup
     val gamePath by vm.gamePath.collectAsState()
+    val gamePathError by vm.gamePathError.collectAsState()
     val installPath by vm.installPath.collectAsState()
     var showCleanConfirm by remember { mutableStateOf(false) }
+    var showClearGamePathConfirm by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { vm.refreshCleanupAvailability() }
-    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         contentWindowInsets = topAndHorizontalInsets(),
         topBar = {
@@ -383,7 +402,7 @@ fun SettingsScreen(
                 index = 0,
                 total = 2,
                 subtitleMaxLines = 1,
-                onClick = { showGamePathPicker = true },
+                onClick = { gamePathPicker.launch(initialGamePathUri) },
             )
             GroupedActionCard(
                 title = "Clean Everything",
@@ -402,31 +421,62 @@ fun SettingsScreen(
                 },
             )
         }
+        if (!storageGranted) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "All files access is needed to use an app's Android/data folder.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = onRequestStorage) {
+                Text("Grant all files access")
+            }
+        }
+        if (gamePath != null) {
+            TextButton(onClick = { showClearGamePathConfirm = true }) {
+                Text("Reset game folder to auto-detect")
+            }
+        }
         Spacer(Modifier.height(24.dp + navigationBarBottomPadding()))
     }
     }
-        if (showGamePathPicker) {
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.background,
-            ) {
-                GamePathPickerScreen(
-                    currentRoot = gamePath,
-                    detectedRoot = installPath.substringBeforeLast("/", installPath),
-                    storageGranted = storageGranted,
-                    onRequestStorage = onRequestStorage,
-                    onPick = { path ->
-                        vm.setGamePath(path)
-                        showGamePathPicker = false
-                    },
-                    onReset = {
-                        vm.clearGamePath()
-                        showGamePathPicker = false
-                    },
-                    onDismiss = { showGamePathPicker = false },
+    if (showClearGamePathConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearGamePathConfirm = false },
+            title = { Text("Use auto-detection?") },
+            text = {
+                Text(
+                    "The custom game folder will be removed and the app will search its default locations again.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            }
-        }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearGamePathConfirm = false
+                    vm.clearGamePath()
+                }) {
+                    Text("Reset")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearGamePathConfirm = false }) { Text("Cancel") }
+            },
+        )
+    }
+    if (gamePathError != null) {
+        AlertDialog(
+            onDismissRequest = { vm.dismissGamePathError() },
+            title = { Text("Game folder not selected") },
+            text = {
+                Text(
+                    gamePathError!!,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.dismissGamePathError() }) { Text("OK") }
+            },
+        )
     }
     if (showCleanConfirm) {
         AlertDialog(
