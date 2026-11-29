@@ -673,6 +673,8 @@ fun PatcherApp(vm: PatcherViewModel) {
                                 }
                             }
                         },
+                        storageGranted = storageGranted,
+                        onRequestStorage = requestStorageAccess,
                     )
                     AnimatedVisibility(
                         visible = showTheme,

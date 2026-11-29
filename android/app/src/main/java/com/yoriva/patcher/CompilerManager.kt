@@ -103,6 +103,13 @@ class CompilerManager(
         return true
     }
 
+    fun clearAutoFoundRoots() {
+        _scriptRoot.value = null
+        _outputRoot.value = null
+        _scripts.value = emptyList()
+        compilerPrefs.edit().remove("script_root").remove("output_root").apply()
+    }
+
     private fun findAmxxRoots(): List<File> =
         EngineProbe.gameDataRootCandidates(app).map(::File).filter { it.isDirectory }
 

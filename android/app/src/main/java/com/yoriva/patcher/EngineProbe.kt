@@ -71,6 +71,7 @@ object EngineProbe {
 
     fun gameDataRootCandidates(app: Application): List<String> {
         val roots = mutableListOf<String>()
+        GamePathStore.read(app)?.let { roots += it }
         engineLogRoot()?.let { roots += it }
         defaultRoots.forEach { if (it !in roots) roots += it }
         return roots

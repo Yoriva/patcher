@@ -19,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
@@ -53,6 +54,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yoriva.R
 import com.yoriva.patcher.CleanupState
@@ -68,8 +70,11 @@ fun SettingsScreen(
     onOpenUpdates: () -> Unit = {},
     onOpenAbout: () -> Unit = {},
     onShareLogs: () -> Unit = {},
+    storageGranted: Boolean,
+    onRequestStorage: () -> Unit,
 ) {
-    BackHandler(onBack = onBack)
+    var showGamePathPicker by remember { mutableStateOf(false) }
+    BackHandler(enabled = !showGamePathPicker, onBack = onBack)
     val context = LocalContext.current
     val workers by vm.compileWorkers.collectAsState()
     val patchWorkers by vm.patchWorkers.collectAsState()
@@ -87,8 +92,11 @@ fun SettingsScreen(
         compiling is com.yoriva.patcher.CompileState.Compiling ||
         busyBulk
     val canClean = cleanupAvailable && !busyCleanup
+    val gamePath by vm.gamePath.collectAsState()
+    val installPath by vm.installPath.collectAsState()
     var showCleanConfirm by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { vm.refreshCleanupAvailability() }
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         contentWindowInsets = topAndHorizontalInsets(),
         topBar = {
@@ -365,6 +373,19 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(6.dp))
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             GroupedActionCard(
+                title = "Game Folder",
+                subtitle = when {
+                    gamePath != null -> "Custom · $gamePath"
+                    installPath.isNotBlank() -> "Auto · ${installPath.substringBeforeLast("/", installPath)}"
+                    else -> "Not detected · tap to choose"
+                },
+                icon = Icons.Filled.Folder,
+                index = 0,
+                total = 2,
+                subtitleMaxLines = 1,
+                onClick = { showGamePathPicker = true },
+            )
+            GroupedActionCard(
                 title = "Clean Everything",
                 subtitle = when {
                     busyCleanup -> "Finish the current task first"
@@ -372,8 +393,8 @@ fun SettingsScreen(
                     else -> "Nothing to clean"
                 },
                 icon = Icons.Filled.DeleteSweep,
-                index = 0,
-                total = 1,
+                index = 1,
+                total = 2,
                 enabled = canClean,
                 onClick = {
                     vm.refreshCleanupAvailability()
@@ -383,6 +404,29 @@ fun SettingsScreen(
         }
         Spacer(Modifier.height(24.dp + navigationBarBottomPadding()))
     }
+    }
+        if (showGamePathPicker) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background,
+            ) {
+                GamePathPickerScreen(
+                    currentRoot = gamePath,
+                    detectedRoot = installPath.substringBeforeLast("/", installPath),
+                    storageGranted = storageGranted,
+                    onRequestStorage = onRequestStorage,
+                    onPick = { path ->
+                        vm.setGamePath(path)
+                        showGamePathPicker = false
+                    },
+                    onReset = {
+                        vm.clearGamePath()
+                        showGamePathPicker = false
+                    },
+                    onDismiss = { showGamePathPicker = false },
+                )
+            }
+        }
     }
     if (showCleanConfirm) {
         AlertDialog(
@@ -473,6 +517,7 @@ private fun GroupedActionCard(
     index: Int,
     total: Int,
     enabled: Boolean = true,
+    subtitleMaxLines: Int = Int.MAX_VALUE,
     onClick: () -> Unit,
 ) {
     Card(
@@ -525,6 +570,8 @@ private fun GroupedActionCard(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = subtitleMaxLines,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Spacer(modifier = Modifier.width(8.dp))

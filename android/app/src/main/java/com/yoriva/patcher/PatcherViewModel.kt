@@ -855,4 +855,24 @@ private fun externalRoot(app: Application): File {
     }
     val installPath: StateFlow<String> get() = addonsManager.installPath
     val addonsInstalled: StateFlow<Boolean> get() = addonsManager.addonsInstalled
+
+    private val gamePathManager = GamePathManager(app)
+    val gamePath: StateFlow<String?> get() = gamePathManager.root
+
+    fun setGamePath(path: String) {
+        gamePathManager.setRoot(path)
+        onGamePathChanged()
+    }
+
+    fun clearGamePath() {
+        gamePathManager.clearRoot()
+        onGamePathChanged()
+    }
+
+    private fun onGamePathChanged() {
+        compilerManager.clearAutoFoundRoots()
+        refreshGameInstalled()
+        refreshScripts()
+        runAutoDetectAbi()
+    }
 }
