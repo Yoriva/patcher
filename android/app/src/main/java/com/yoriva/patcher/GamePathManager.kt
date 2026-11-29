@@ -55,6 +55,19 @@ object GamePathStore {
         }
         return null
     }
+
+    fun normalizeText(path: String?): String? {
+        if (path.isNullOrBlank()) return null
+        var current = File(path).absoluteFile
+        val tailNames = setOf("amxmodx", "addons", "plugins", "scripting", "configs", "cstrike")
+        while (current.name.lowercase() in tailNames) {
+            if (current.name.equals(PatcherViewModel.GAME_CSTRIKE, ignoreCase = true)) {
+                return current.parentFile?.absolutePath
+            }
+            current = current.parentFile ?: return null
+        }
+        return current.absolutePath
+    }
 }
 
 object GamePathResolver {
@@ -66,21 +79,31 @@ object GamePathResolver {
         }
     }.getOrNull()
 
-    fun resolveCandidates(uri: Uri, roots: List<String>): List<String> {
+    fun resolveCandidates(uri: Uri, roots: List<String>, initialUri: Uri? = null): List<String> {
         val id = documentId(uri) ?: return emptyList()
         val separator = id.indexOf(':')
         val provider = if (separator >= 0) id.substring(0, separator) else "primary"
         val relative = if (separator >= 0) id.substring(separator + 1) else id
         if (relative.isBlank()) return emptyList()
         if (provider == "raw") return listOf(File(relative).absolutePath)
+        val initialRelative = initialUri?.let(::documentId)
+            ?.substringAfter(':')
+            ?.trim('/')
+            ?.takeIf { it.isNotBlank() }
+        val absoluteLike = relative.startsWith("Android/") ||
+            relative.startsWith("storage/") ||
+            relative.startsWith("sdcard/") ||
+            relative.startsWith("/") ||
+            (initialRelative != null && relative.startsWith(initialRelative))
+        val external = Environment.getExternalStorageDirectory().absolutePath
         val bases = buildList {
-            add(Environment.getExternalStorageDirectory().absolutePath)
+            if (initialRelative != null && !absoluteLike) add("$external/$initialRelative")
+            add(external)
             add("/sdcard")
             addAll(roots)
             if (provider != "primary") add("/storage/$provider")
         }.distinct()
-        val candidates = bases.map { File(it, relative).absolutePath }.distinct()
-        return candidates.filter { File(it).exists() }.ifEmpty { candidates }
+        return bases.map { File(it, relative).absolutePath }.distinct()
     }
 
     fun persist(context: Context, uri: Uri) {

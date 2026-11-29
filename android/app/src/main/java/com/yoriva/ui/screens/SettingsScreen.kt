@@ -64,7 +64,6 @@ import com.yoriva.patcher.CleanupState
 import com.yoriva.patcher.EngineProbe
 import com.yoriva.patcher.PatcherViewModel
 import com.yoriva.ui.theme.LocalThemeController
-import java.io.File
 import kotlin.math.roundToInt
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,20 +79,17 @@ fun SettingsScreen(
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
-    val gamePathPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocumentTree(),
-    ) { uri -> if (uri != null) vm.setGamePathFromUri(uri) }
-    val engineFilesPath = "/storage/emulated/0/Android/data/${EngineProbe.ENGINE_TEST}/files"
     val initialGamePathUri = remember {
         runCatching {
-            if (File(engineFilesPath).isDirectory) {
-                DocumentsContract.buildDocumentUri(
-                    "com.android.externalstorage.documents",
-                    "primary:Android/data/${EngineProbe.ENGINE_TEST}/files",
-                )
-            } else null
+            DocumentsContract.buildDocumentUri(
+                "com.android.externalstorage.documents",
+                "primary:Android/data/${EngineProbe.ENGINE_TEST}/files",
+            )
         }.getOrNull()
     }
+    val gamePathPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri -> if (uri != null) vm.setGamePathFromUri(uri, initialGamePathUri) }
     val workers by vm.compileWorkers.collectAsState()
     val patchWorkers by vm.patchWorkers.collectAsState()
     val maxWorkers = vm.maxCompileWorkers()
