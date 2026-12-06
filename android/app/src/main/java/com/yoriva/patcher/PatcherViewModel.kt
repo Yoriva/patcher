@@ -858,6 +858,7 @@ private fun externalRoot(app: Application): File {
 
     private val gamePathManager = GamePathManager(app)
     val gamePath: StateFlow<String?> get() = gamePathManager.root
+    val gamePathLabel: StateFlow<String?> get() = gamePathManager.label
     private val _gamePathError = MutableStateFlow<String?>(null)
     val gamePathError: StateFlow<String?> = _gamePathError.asStateFlow()
 
@@ -870,22 +871,18 @@ private fun externalRoot(app: Application): File {
                 initialUri,
             )
             val normalized = candidates.firstNotNullOfOrNull { GamePathStore.normalize(it) }
-            val root = normalized ?: candidates.firstNotNullOfOrNull { GamePathStore.normalizeText(it) }
-            if (root == null) {
-                _gamePathError.value = "The selected folder must be cstrike or contain cstrike. " +
-                    "Selected: ${candidates.take(3).joinToString(", ").ifBlank { uri.toString() }}"
-                return@launch
-            }
-            val gameDir = File(root, GAME_CSTRIKE)
-            val hasMarkers = EngineProbe.isGameDirInstalled(gameDir)
-            val looksLikeCstrike = normalized != null || gameDir.name.equals(GAME_CSTRIKE, true)
-            if (!hasMarkers && !looksLikeCstrike) {
-                _gamePathError.value = "No cstrike game data found at ${gameDir.path}"
-                return@launch
-            }
-            val pickedPath = candidates.firstOrNull { File(it).exists() } ?: candidates.firstOrNull() ?: File(root, GAME_CSTRIKE).absolutePath
+            val fallbackPath = candidates.firstOrNull { File(it).exists() } ?: candidates.firstOrNull()
+            val label = GamePathResolver.displayLabel(context, uri)
+            val gameRel = GamePathResolver.gameRelativePath(context, uri)
             GamePathResolver.persist(context, uri)
-            gamePathManager.setRoot(root, uri.toString(), pickedPath)
+            gamePathManager.setSelection(
+                rootPath = normalized,
+                treeUri = uri.toString(),
+                treePath = fallbackPath,
+                label = label,
+                gameRel = gameRel,
+            )
+            _gamePathError.value = null
             onGamePathChanged()
         }
     }
@@ -902,7 +899,7 @@ private fun externalRoot(app: Application): File {
 
     private fun onGamePathChanged() {
         compilerManager.clearAutoFoundRoots()
-        addonsManager.setGameRoot(gamePathManager.root.value)
+        addonsManager.setGameRoot(gamePathManager.activeRoot())
         addonsManager.refreshInstalled()
         refreshGameInstalled()
         refreshScripts()

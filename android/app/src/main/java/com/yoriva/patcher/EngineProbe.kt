@@ -71,13 +71,14 @@ object EngineProbe {
 
     fun gameDataRootCandidates(app: Application): List<String> {
         val roots = mutableListOf<String>()
-        GamePathStore.read(app)?.let { roots += it }
+        GamePathStore.logicalRoot(app)?.let { roots += it }
         engineLogRoot()?.let { roots += it }
         defaultRoots.forEach { if (it !in roots) roots += it }
         return roots
     }
 
     fun resolveGameRoot(app: Application, preferredGame: String): String {
+        GamePathStore.logicalRoot(app)?.let { return it }
         for (root in gameDataRootCandidates(app)) {
             if (isGameDirInstalled(File(root, preferredGame))) return root
         }

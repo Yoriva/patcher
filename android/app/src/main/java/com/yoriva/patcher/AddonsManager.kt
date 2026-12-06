@@ -1,9 +1,6 @@
 package com.yoriva.patcher
 
 import android.app.Application
-import android.os.Build
-import android.os.Environment
-import com.yoriva.patcher.StorageAccess
 import com.yoriva.data.BundleProvider
 import com.yoriva.data.ReleaseRepository
 import com.yoriva.jobs.JobProgress
@@ -37,13 +34,13 @@ class AddonsManager(
     private val _installed = MutableStateFlow(isInstalledOnDisk())
     val addonsInstalled: StateFlow<Boolean> = _installed.asStateFlow()
     private fun isInstalledOnDisk(): Boolean {
-        val root = File(gameDirFor(defaultGameId))
-        return File(root, "addons/amxmodx/configs/amxx.cfg").isFile ||
-            File(root, "addons/metamod/config.ini").isFile
+        val gameDir = File(gameDirFor(defaultGameId))
+        return GameStorage.exists(app, gameDir, File(gameDir, "addons/amxmodx/configs/amxx.cfg"), false) ||
+            GameStorage.exists(app, gameDir, File(gameDir, "addons/metamod/config.ini"), false)
     }
 
     internal fun resolveGameRoot(): String =
-        GamePathStore.read(app) ?: EngineProbe.resolveGameRoot(app, defaultGameId)
+        GamePathStore.logicalRoot(app) ?: EngineProbe.resolveGameRoot(app, defaultGameId)
 
     fun setGameRoot(path: String?) {
         val root = GamePathStore.normalize(path) ?: path?.trimEnd('/')?.takeIf { it.isNotBlank() } ?: resolveGameRoot()
@@ -52,7 +49,7 @@ class AddonsManager(
     }
 
     private fun gameDirFor(gameId: String): String {
-        val root = GamePathStore.read(app) ?: resolveGameRoot()
+        val root = GamePathStore.logicalRoot(app) ?: resolveGameRoot()
         return "$root/$gameId"
     }
 
@@ -95,11 +92,7 @@ class AddonsManager(
             }
             _addons.value = AddonsState.Downloading(1f, "Extracting into ${_installPath.value.substringAfterLast("/")}…")
             val target = File(_installPath.value)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                if (!Environment.isExternalStorageManager() && GamePathStore.readUri(app).isNullOrBlank()) {
-                    throw IOException("Storage access is required before extracting addons into ${target.path}")
-                }
-            } else if (!StorageAccess.hasLegacyWriteAccess(app)) {
+            if (!StorageAccess.hasLegacyWriteAccess(app) && !GameStorage.hasTree(app)) {
                 throw IOException("Storage access is required before extracting addons into ${target.path}")
             }
             val count = unzipInto(zip, target)
@@ -147,15 +140,15 @@ class AddonsManager(
     fun autoInstallAddons() {
         scope.launch(Dispatchers.IO) {
             val gameDir = File(_installPath.value)
-            if (!gameDir.exists()) return@launch
-            if (File(gameDir, "addons/amxmodx/configs/amxx.cfg").isFile &&
-                File(gameDir, "addons/metamod/config.ini").isFile
+            if (!GameStorage.isDirectory(app, gameDir, gameDir) && !GameStorage.hasTree(app)) return@launch
+            if (GameStorage.exists(app, gameDir, File(gameDir, "addons/amxmodx/configs/amxx.cfg"), false) &&
+                GameStorage.exists(app, gameDir, File(gameDir, "addons/metamod/config.ini"), false)
             ) {
                 _installed.value = true
                 runCatching { applyGamedataAbiPolicy(gameDir, abiProvider()) }
                 return@launch
             }
-            if (!StorageAccess.hasLegacyWriteAccess(app) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+            if (!StorageAccess.hasLegacyWriteAccess(app) && !GameStorage.hasTree(app)) {
                 return@launch
             }
             fetchAndInstallAddonsNow(reportJob = false)

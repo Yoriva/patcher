@@ -80,18 +80,17 @@ class PatchManager(
     )
 
     private fun missingGameAssets(gameDir: File): List<String> =
-        requiredGameAssets.filterNot { File(gameDir, it).isFile }
+        requiredGameAssets.filterNot { GameStorage.exists(app, gameDir, File(gameDir, it), false) }
 
     private fun removeLegacyShellBitmaps(gameDir: File) {
         val shellDir = File(gameDir, "gfx/shell")
-        shellDir.listFiles()?.forEach { file ->
-            val name = file.name
+        GameStorage.listNames(app, gameDir, shellDir).forEach { name ->
             if (name.endsWith(".bmp", ignoreCase = true) &&
                 (name.startsWith("btn_", ignoreCase = true) ||
                     name.startsWith("btns_", ignoreCase = true) ||
                     name.startsWith("head_", ignoreCase = true))
             ) {
-                file.delete()
+                GameStorage.delete(app, gameDir, File(shellDir, name))
             }
         }
     }
@@ -208,22 +207,10 @@ class PatchManager(
         }.getOrDefault(false)
         if (directOk) return unzipIntoDirect(zip, target)
 
-        val treeUri = GamePathStore.readUri(app)?.let(Uri::parse)
-        val canUseTree = treeUri != null && runCatching {
-            app.contentResolver.persistedUriPermissions.any { it.uri == treeUri && it.isWritePermission }
-        }.getOrDefault(false)
-        if (canUseTree) {
-            val treePath = GamePathStore.readUriPath(app)
-            val targetPath = target.absolutePath.trimEnd('/')
-            if (treePath != null) {
-                val rootPath = treePath.trimEnd('/')
-                if (targetPath == rootPath || targetPath.startsWith("$rootPath/")) {
-                    val rel = targetPath.removePrefix(rootPath).trimStart('/')
-                    return unzipIntoTree(zip, treeUri!!, rel)
-                }
-            }
-            // Fallback: selected folder is the cstrike root.
-            return unzipIntoTree(zip, treeUri!!, "")
+        val tree = GameStorage.tree(app)
+        if (tree != null) {
+            val rel = GameStorage.relativePath(app, File(installPathProvider()), target) ?: tree.gameRel
+            return unzipIntoTree(zip, tree.uri, rel)
         }
 
         throw IOException(
@@ -342,18 +329,16 @@ class PatchManager(
             else -> return
         }
         val metamodDir = File(gameDir, "addons/metamod")
-        StorageAccess.ensureWritableDirectory(metamodDir)
+        GameStorage.ensureDirectory(app, gameDir, metamodDir)
         val configFile = File(metamodDir, "config.ini")
         val gamedllLine = "gamedll dlls/libcs_android_${suffix}.so"
-        val configText = if (configFile.exists()) {
-            val lines = configFile.readLines().toMutableList()
+        val configText = GameStorage.readText(app, gameDir, configFile)?.let { existing ->
+            val lines = existing.lines().toMutableList()
             val idx = lines.indexOfFirst { it.startsWith("gamedll") }
             if (idx >= 0) lines[idx] = gamedllLine else lines.add(0, gamedllLine)
             lines.joinToString("\n")
-        } else {
-            "$gamedllLine\n"
-        }
-        StorageAccess.writeFileAtomically(configFile, configText.toByteArray())
+        } ?: "$gamedllLine\n"
+        GameStorage.writeText(app, gameDir, configFile, configText)
 
         val pluginsFile = File(metamodDir, "plugins.ini")
         val plugins = buildString {
@@ -364,26 +349,28 @@ class PatchManager(
             append("; YaPB Counter-Strike bot\n")
             append("linux addons/yapb/bin/libyapb.so\n")
         }
-        StorageAccess.writeFileAtomically(pluginsFile, plugins.toByteArray())
+        GameStorage.writeText(app, gameDir, pluginsFile, plugins)
     }
 
     fun applyGamedataAbiPolicy(gameDir: File, abi: String): Boolean {
         val customDir = File(gameDir, "addons/amxmodx/data/gamedata/common.games/custom")
-        val files = customDir.listFiles() ?: return false
+        val names = GameStorage.listNames(app, gameDir, customDir)
+        if (names.isEmpty()) return false
         val wanted = if (abi == "arm64-v8a") "arm64" else "arm32"
         var changed = false
-        for (file in files) {
-            if (!file.isFile) continue
-            if (file.name == com.yoriva.patcher.PatcherViewModel.LEGACY_GAMEDATA_NAME) {
-                if (file.delete()) changed = true
+        for (fileName in names) {
+            val file = File(customDir, fileName)
+            if (!GameStorage.exists(app, gameDir, file, false)) continue
+            if (fileName == com.yoriva.patcher.PatcherViewModel.LEGACY_GAMEDATA_NAME) {
+                if (GameStorage.delete(app, gameDir, file)) changed = true
                 continue
             }
-            val name = file.name.removeSuffix(com.yoriva.patcher.PatcherViewModel.GAMEDATA_DISABLED_SUFFIX)
+            val name = fileName.removeSuffix(com.yoriva.patcher.PatcherViewModel.GAMEDATA_DISABLED_SUFFIX)
             val match = com.yoriva.patcher.PatcherViewModel.GAMEDATA_VARIANT.matchEntire(name) ?: continue
             val variant = match.groupValues[1]
             val target = if (variant == wanted) name else name + com.yoriva.patcher.PatcherViewModel.GAMEDATA_DISABLED_SUFFIX
-            if (file.name == target) continue
-            if (file.renameTo(File(file.parentFile, target))) changed = true
+            if (fileName == target) continue
+            if (GameStorage.rename(app, gameDir, file, target)) changed = true
         }
         return changed
     }
@@ -432,7 +419,7 @@ class PatchManager(
             return
         }
         val gameDir = File(installPathProvider())
-        if (!gameDir.isDirectory) {
+        if (!GameStorage.isDirectory(app, gameDir, gameDir) && !GameStorage.hasTree(app)) {
             _patch.value = PatchUiState.Failed(
                 "The cstrike folder was not found at ${gameDir.path}. " +
                     "All game files must be installed before patching."

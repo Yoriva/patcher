@@ -107,7 +107,9 @@ fun SettingsScreen(
         busyBulk
     val canClean = cleanupAvailable && !busyCleanup
     val gamePath by vm.gamePath.collectAsState()
+    val gamePathLabel by vm.gamePathLabel.collectAsState()
     val gamePathError by vm.gamePathError.collectAsState()
+    val hasGamePath = gamePath != null || gamePathLabel != null
     val installPath by vm.installPath.collectAsState()
     var showCleanConfirm by remember { mutableStateOf(false) }
     var showClearGamePathConfirm by remember { mutableStateOf(false) }
@@ -390,6 +392,7 @@ fun SettingsScreen(
             GroupedActionCard(
                 title = "Game Folder",
                 subtitle = when {
+                    gamePathLabel != null -> "Custom · $gamePathLabel"
                     gamePath != null -> "Custom · $gamePath"
                     installPath.isNotBlank() -> "Auto · ${installPath.substringBeforeLast("/", installPath)}"
                     else -> "Not detected · tap to choose"
@@ -428,7 +431,7 @@ fun SettingsScreen(
                 Text("Grant all files access")
             }
         }
-        if (gamePath != null) {
+        if (hasGamePath) {
             TextButton(onClick = { showClearGamePathConfirm = true }) {
                 Text("Reset game folder to auto-detect")
             }
