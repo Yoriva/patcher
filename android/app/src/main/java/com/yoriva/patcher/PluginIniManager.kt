@@ -47,8 +47,9 @@ class PluginIniManager(
 
     fun openPluginIni(file: File) {
         scope.launch(Dispatchers.IO) {
+            val gameDir = File(installPathProvider())
             val content = try {
-                if (file.exists()) file.readText() else ""
+                GameStorage.readText(app, gameDir, file).orEmpty()
             } catch (t: Throwable) {
                 "# could not read ${file.name}\n"
             }
@@ -67,8 +68,7 @@ class PluginIniManager(
         val text = _iniText.value
         scope.launch(Dispatchers.IO) {
             val ok = try {
-                file.parentFile?.mkdirs()
-                file.writeText(text)
+                GameStorage.writeText(app, File(installPathProvider()), file, text)
                 true
             } catch (_: Throwable) {
                 false
@@ -90,9 +90,9 @@ class PluginIniManager(
             val scanned = mutableListOf<ConfigFileInfo>()
             for (group in SCAN_GROUPS) {
                 val dir = if (group.path.isEmpty()) gameDir else File(gameDir, group.path)
-                val files = dir.listFiles() ?: continue
-                for (f in files) {
-                    if (!f.isFile) continue
+                for (name in GameStorage.listNames(app, gameDir, dir)) {
+                    val f = File(dir, name)
+                    if (!GameStorage.exists(app, gameDir, f, false)) continue
                     val ext = f.extension.lowercase()
                     if (ext !in CONFIG_EXTENSIONS) continue
                     val rel = f.relativeTo(gameDir).path.replace('\\', '/')

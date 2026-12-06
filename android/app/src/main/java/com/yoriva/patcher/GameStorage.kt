@@ -38,11 +38,14 @@ object GameStorage {
     fun isDirectory(context: Context, gameDir: File, target: File): Boolean =
         exists(context, gameDir, target, directory = true)
 
-    fun readText(context: Context, gameDir: File, target: File): String? {
-        if (target.isFile) return runCatching { target.readText() }.getOrNull()
+    fun readText(context: Context, gameDir: File, target: File): String? =
+        readBytes(context, gameDir, target)?.toString(Charsets.UTF_8)
+
+    fun readBytes(context: Context, gameDir: File, target: File): ByteArray? {
+        if (target.isFile) return runCatching { target.readBytes() }.getOrNull()
         val doc = document(context, gameDir, target) ?: return null
         return runCatching {
-            context.contentResolver.openInputStream(doc)?.bufferedReader()?.use { it.readText() }
+            context.contentResolver.openInputStream(doc)?.use { it.readBytes() }
         }.getOrNull()
     }
 

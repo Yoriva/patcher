@@ -110,23 +110,17 @@ class CompilerManager(
         compilerPrefs.edit().remove("script_root").remove("output_root").apply()
     }
 
-    private fun findAmxxRoots(): List<File> =
-        EngineProbe.gameDataRootCandidates(app).map(::File).filter { it.isDirectory }
+    private fun findAmxxRoots(): List<File> {
+        val selected = GamePathStore.logicalRoot(app)
+        if (selected != null) return listOf(File(selected))
+        return EngineProbe.gameDataRootCandidates(app).map(::File).filter { it.isDirectory }
+    }
 
     private fun findAmxxFolder(sub: String): File? {
         for (gamesRoot in findAmxxRoots()) {
-            val games = ArrayList<String>()
-            games.add(GAME_CSTRIKE)
-            try {
-                gamesRoot.listFiles()?.forEach { f ->
-                    if (f.isDirectory && !games.contains(f.name)) games.add(f.name)
-                }
-            } catch (_: Exception) {
-            }
-            for (game in games) {
-                val dir = File(File(File(gamesRoot, game), "addons/amxmodx"), sub)
-                if (dir.isDirectory) return dir
-            }
+            val gameDir = File(gamesRoot, GAME_CSTRIKE)
+            val dir = File(File(gameDir, "addons/amxmodx"), sub)
+            if (GameStorage.isDirectory(app, gameDir, dir)) return dir
         }
         return null
     }
@@ -147,16 +141,19 @@ class CompilerManager(
     }
 
     private fun readScriptFolder(dir: File): List<SmaSource> {
-        if (!dir.isDirectory) return emptyList()
-        return dir.listFiles { f ->
-            f.isFile && f.name.endsWith(".sma", ignoreCase = true)
-        }?.sortedBy { it.name }?.map { f ->
-            SmaSource(
-                path = f.absolutePath,
-                name = f.name,
-                hasInclude = File(f.parentFile, "include").isDirectory,
-            )
-        }.orEmpty()
+        val gameDir = File(installPathProvider())
+        if (!GameStorage.isDirectory(app, gameDir, dir)) return emptyList()
+        val hasInclude = GameStorage.isDirectory(app, gameDir, File(dir, "include"))
+        return GameStorage.listNames(app, gameDir, dir)
+            .filter { it.endsWith(".sma", ignoreCase = true) }
+            .sorted()
+            .map { name ->
+                SmaSource(
+                    path = File(dir, name).absolutePath,
+                    name = name,
+                    hasInclude = hasInclude,
+                )
+            }
     }
 
     fun startScriptWatcher() {
@@ -265,7 +262,10 @@ class CompilerManager(
         preparedCompiler: File? = null,
     ): Pair<Boolean, String> {
         val f = File(source.path)
-        if (!f.exists()) error("Source not found: ${source.name}")
+        val gameDir = File(installPathProvider())
+        val directSource = f.isFile
+        val sourceText = if (directSource) null else GameStorage.readText(app, gameDir, f)
+        if (!directSource && sourceText == null) error("Source not found: ${source.name}")
         val scriptDir = f.parentFile ?: error("Bad source path")
         val includeDir = File(scriptDir, "include")
         val amxxpc = preparedCompiler ?: prepareCompiler(scriptDir) ?: error(
@@ -273,68 +273,115 @@ class CompilerManager(
                 "Install the latest Yoriva APK from the Releases page — it bundles the on-device compiler — then try again.\n" +
                 "Alternatively, place an amxxpc binary next to your .sma files."
         )
-        val cmd = mutableListOf(amxxpc.absolutePath)
-        if (includeDir.isDirectory) {
-            cmd.add("-i${includeDir.absolutePath}")
-        }
-        val gameDir = File(installPathProvider())
-        val amxxPluginsDir = File(gameDir, "addons/amxmodx/plugins")
         val scriptDirName = scriptDir.name
         val scriptIsShipped = scriptDirName == "scripting" &&
             scriptDir.parentFile?.name == "amxmodx" &&
-            gameDir.exists()
-        val compiledDir = _outputRoot.value?.let { File(it) }?.takeIf { it.isDirectory }
-            ?: if (scriptIsShipped) amxxPluginsDir else File(scriptDir, "compiled")
-        compiledDir.mkdirs()
-        val outPath = File(compiledDir, f.nameWithoutExtension + ".amxx").absolutePath
-        cmd.add("-o$outPath")
-        cmd.add(source.path)
-        val compilerDir = amxxpc.parentFile
-        val workDir = if (compilerDir != null && compilerDir.isDirectory) compilerDir else scriptDir
-        val kernelBesideDriver = if (compilerDir != null) File(compilerDir, "amxxpc32.so") else null
-        val filesKernel = File(compilerHome(), "amxxpc32.so")
-        val kernelFound = (kernelBesideDriver != null && kernelBesideDriver.exists()) ||
-            (filesKernel.exists() && matchesDeviceAbi(filesKernel))
-        if (!kernelFound) {
-            error(
-                "Compiler kernel missing.\n" +
-                    "Driver: ${amxxpc.absolutePath} (${amxxpc.length()} bytes)\n" +
-                    "Looked in: ${kernelBesideDriver?.absolutePath ?: "(unknown)"} and ${filesKernel.absolutePath}\n" +
-                    "Reinstall the app or re-download the bundle, then retry."
-            )
-        }
-        val pb = ProcessBuilder(cmd).directory(workDir).redirectErrorStream(true)
-        val ldDirs = listOfNotNull(
-            compilerDir?.takeIf { it.isDirectory }?.absolutePath,
-            compilerHome().takeIf { it.isDirectory }?.absolutePath,
-        ).distinct()
-        if (ldDirs.isNotEmpty()) {
-            val oldLd = pb.environment()["LD_LIBRARY_PATH"]
-            pb.environment()["LD_LIBRARY_PATH"] = (ldDirs + listOfNotNull(oldLd?.takeIf { it.isNotEmpty() })).joinToString(":")
-        }
-        if (!amxxpc.canExecute()) {
-            try { Runtime.getRuntime().exec(arrayOf("chmod", "755", amxxpc.absolutePath)).waitFor() } catch (_: Throwable) {}
-            amxxpc.setExecutable(true, false)
-        }
-        val process = pb.start()
-        val output = process.inputStream.bufferedReader().use { it.readText() }
-        val exit = process.waitFor()
-        var ok = exit == 0
-        val body = buildString {
-            append(output.trim().ifEmpty { if (ok) "Done." else "Compile failed." })
-            if (output.isBlank() && exit != 0) {
-                val kernel = amxxpc.parentFile?.let { File(it, "amxxpc32.so") }
-                append("\n[no output, exit=$exit, driver=${amxxpc.length()} bytes" +
-                    (if (kernel != null && kernel.exists()) ", kernel=${kernel.length()} bytes" else ", no kernel") +
-                    "]")
+            (GameStorage.isDirectory(app, gameDir, gameDir) || GameStorage.hasTree(app))
+        val outputRoot = _outputRoot.value?.let { File(it) }?.takeIf { GameStorage.isDirectory(app, gameDir, it) }
+        val compiledDir = outputRoot
+            ?: if (scriptIsShipped) File(gameDir, "addons/amxmodx/plugins") else File(scriptDir, "compiled")
+        runCatching { GameStorage.ensureDirectory(app, gameDir, compiledDir) }
+        val needsTemp = !directSource || !compiledDir.isDirectory
+        val tempDir = if (needsTemp) File(app.cacheDir, "amxxc-${System.nanoTime()}").apply { mkdirs() } else null
+        try {
+            val compileSource = if (tempDir != null) {
+                File(tempDir, f.name).apply { writeText(sourceText ?: f.readText()) }
+            } else {
+                f
             }
-            val out = File(compiledDir, f.nameWithoutExtension + ".amxx")
-            if (exit != 0 || !out.exists()) {
-                ok = false
-                append("\nCompile failed.")
+            val includeOnDisk = if (tempDir != null) {
+                val tempInclude = File(tempDir, "include")
+                if (GameStorage.isDirectory(app, gameDir, includeDir)) {
+                    tempInclude.mkdirs()
+                    materializeDirectory(gameDir, includeDir, tempInclude)
+                    tempInclude
+                } else {
+                    null
+                }
+            } else {
+                includeDir.takeIf { it.isDirectory }
+            }
+            val outTarget = File(compiledDir, f.nameWithoutExtension + ".amxx")
+            val outPath = tempDir?.let { File(it, outTarget.name) } ?: outTarget
+            val cmd = mutableListOf(amxxpc.absolutePath)
+            if (includeOnDisk != null) cmd.add("-i${includeOnDisk.absolutePath}")
+            cmd.add("-o${outPath.absolutePath}")
+            cmd.add(compileSource.absolutePath)
+            val compilerDir = amxxpc.parentFile
+            val workDir = when {
+                compilerDir != null && compilerDir.isDirectory -> compilerDir
+                tempDir != null -> tempDir
+                else -> scriptDir
+            }
+            val kernelBesideDriver = if (compilerDir != null) File(compilerDir, "amxxpc32.so") else null
+            val filesKernel = File(compilerHome(), "amxxpc32.so")
+            val kernelFound = (kernelBesideDriver != null && kernelBesideDriver.exists()) ||
+                (filesKernel.exists() && matchesDeviceAbi(filesKernel))
+            if (!kernelFound) {
+                error(
+                    "Compiler kernel missing.\n" +
+                        "Driver: ${amxxpc.absolutePath} (${amxxpc.length()} bytes)\n" +
+                        "Looked in: ${kernelBesideDriver?.absolutePath ?: "(unknown)"} and ${filesKernel.absolutePath}\n" +
+                        "Reinstall the app or re-download the bundle, then retry."
+                )
+            }
+            val pb = ProcessBuilder(cmd).directory(workDir).redirectErrorStream(true)
+            val ldDirs = listOfNotNull(
+                compilerDir?.takeIf { it.isDirectory }?.absolutePath,
+                compilerHome().takeIf { it.isDirectory }?.absolutePath,
+            ).distinct()
+            if (ldDirs.isNotEmpty()) {
+                val oldLd = pb.environment()["LD_LIBRARY_PATH"]
+                pb.environment()["LD_LIBRARY_PATH"] = (ldDirs + listOfNotNull(oldLd?.takeIf { it.isNotEmpty() })).joinToString(":")
+            }
+            if (!amxxpc.canExecute()) {
+                try { Runtime.getRuntime().exec(arrayOf("chmod", "755", amxxpc.absolutePath)).waitFor() } catch (_: Throwable) {}
+                amxxpc.setExecutable(true, false)
+            }
+            val process = pb.start()
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            val exit = process.waitFor()
+            var ok = exit == 0
+            if (exit == 0 && tempDir != null && outPath.exists()) {
+                runCatching { GameStorage.writeBytes(app, gameDir, outTarget, outPath.readBytes()) }
+            }
+            val targetExists = if (tempDir != null) {
+                runCatching { GameStorage.exists(app, gameDir, outTarget, false) }.getOrDefault(false)
+            } else {
+                outTarget.exists()
+            }
+            val body = buildString {
+                append(output.trim().ifEmpty { if (ok) "Done." else "Compile failed." })
+                if (output.isBlank() && exit != 0) {
+                    val kernel = amxxpc.parentFile?.let { File(it, "amxxpc32.so") }
+                    append("\n[no output, exit=$exit, driver=${amxxpc.length()} bytes" +
+                        (if (kernel != null && kernel.exists()) ", kernel=${kernel.length()} bytes" else ", no kernel") +
+                        "]")
+                }
+                if (exit != 0 || !targetExists) {
+                    ok = false
+                    append("\nCompile failed.")
+                }
+            }
+            return ok to body
+        } finally {
+            tempDir?.deleteRecursively()
+        }
+    }
+
+    private fun materializeDirectory(gameDir: File, sourceDir: File, targetDir: File) {
+        for (name in GameStorage.listNames(app, gameDir, sourceDir)) {
+            val src = File(sourceDir, name)
+            val dst = File(targetDir, name)
+            if (GameStorage.isDirectory(app, gameDir, src)) {
+                dst.mkdirs()
+                materializeDirectory(gameDir, src, dst)
+            } else {
+                val bytes = GameStorage.readBytes(app, gameDir, src) ?: continue
+                dst.parentFile?.mkdirs()
+                dst.writeBytes(bytes)
             }
         }
-        return ok to body
     }
 
     private fun elfMachine(file: File): Int? = try {

@@ -103,13 +103,15 @@ object EngineProbe {
 
     fun gameDataPresent(app: Application): Boolean =
         gameDataRootCandidates(app).any { root ->
-            listOf(
-                com.yoriva.patcher.PatcherViewModel.GAME_CSTRIKE,
-            ).any { game -> isGameDirInstalled(File(root, game)) }
+            val gameDir = File(root, com.yoriva.patcher.PatcherViewModel.GAME_CSTRIKE)
+            GameStorage.isDirectory(app, gameDir, gameDir)
         }
 
     fun cstrikeDir(app: Application): File =
         File(resolveGameRoot(app, com.yoriva.patcher.PatcherViewModel.GAME_CSTRIKE), com.yoriva.patcher.PatcherViewModel.GAME_CSTRIKE)
 
-    fun cstrikePresent(app: Application): Boolean = cstrikeDir(app).isDirectory
+    fun cstrikePresent(app: Application): Boolean {
+        val gameDir = cstrikeDir(app)
+        return GameStorage.isDirectory(app, gameDir, gameDir)
+    }
 }

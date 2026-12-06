@@ -899,6 +899,8 @@ private fun externalRoot(app: Application): File {
 
     private fun onGamePathChanged() {
         compilerManager.clearAutoFoundRoots()
+        compilerManager.autoFindAmxxFolder(false)
+        compilerManager.autoFindAmxxFolder(true)
         addonsManager.setGameRoot(gamePathManager.activeRoot())
         addonsManager.refreshInstalled()
         refreshGameInstalled()
