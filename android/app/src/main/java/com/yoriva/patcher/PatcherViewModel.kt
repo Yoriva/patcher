@@ -435,7 +435,7 @@ class PatcherViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     val hasCachedBundle: Boolean get() = bundleManager.hasCachedBundle
-    val repo = "Yoriva/patcher"
+    val repo: String get() = APP_RELEASE_REPO
 private val externalRoot: File = externalRoot(app)
 private fun externalRoot(app: Application): File {
         val base = app.getExternalFilesDir(null) ?: app.cacheDir
