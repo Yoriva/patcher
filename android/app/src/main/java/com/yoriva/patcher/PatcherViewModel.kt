@@ -869,15 +869,23 @@ private fun externalRoot(app: Application): File {
                 EngineProbe.gameDataRootCandidates(context),
                 initialUri,
             )
-            val root = candidates.firstNotNullOfOrNull { GamePathStore.normalize(it) }
-                ?: candidates.firstNotNullOfOrNull { GamePathStore.normalizeText(it) }
+            val normalized = candidates.firstNotNullOfOrNull { GamePathStore.normalize(it) }
+            val root = normalized ?: candidates.firstNotNullOfOrNull { GamePathStore.normalizeText(it) }
             if (root == null) {
                 _gamePathError.value = "The selected folder must be cstrike or contain cstrike. " +
                     "Selected: ${candidates.take(3).joinToString(", ").ifBlank { uri.toString() }}"
                 return@launch
             }
+            val gameDir = File(root, GAME_CSTRIKE)
+            val hasMarkers = EngineProbe.isGameDirInstalled(gameDir)
+            val looksLikeCstrike = normalized != null || gameDir.name.equals(GAME_CSTRIKE, true)
+            if (!hasMarkers && !looksLikeCstrike) {
+                _gamePathError.value = "No cstrike game data found at ${gameDir.path}"
+                return@launch
+            }
+            val pickedPath = candidates.firstOrNull { File(it).exists() } ?: candidates.firstOrNull() ?: File(root, GAME_CSTRIKE).absolutePath
             GamePathResolver.persist(context, uri)
-            gamePathManager.setRoot(root, uri.toString())
+            gamePathManager.setRoot(root, uri.toString(), pickedPath)
             onGamePathChanged()
         }
     }
@@ -894,6 +902,8 @@ private fun externalRoot(app: Application): File {
 
     private fun onGamePathChanged() {
         compilerManager.clearAutoFoundRoots()
+        addonsManager.setGameRoot(gamePathManager.root.value)
+        addonsManager.refreshInstalled()
         refreshGameInstalled()
         refreshScripts()
         runAutoDetectAbi()

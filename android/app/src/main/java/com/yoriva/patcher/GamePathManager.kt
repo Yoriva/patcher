@@ -15,6 +15,7 @@ object GamePathStore {
     private const val PREFS = "game_path_prefs"
     private const val KEY_ROOT = "game_root"
     private const val KEY_URI = "game_tree_uri"
+    private const val KEY_URI_PATH = "game_tree_uri_path"
 
     fun read(context: Context): String? =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -26,14 +27,21 @@ object GamePathStore {
             .getString(KEY_URI, null)
             ?.takeIf { it.isNotBlank() }
 
-    fun write(context: Context, path: String?, uri: String?) {
+    fun readUriPath(context: Context): String? =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_URI_PATH, null)
+            ?.takeIf { it.isNotBlank() }
+
+    fun write(context: Context, path: String?, uri: String?, uriPath: String? = null) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().let { editor ->
             if (path.isNullOrBlank()) {
                 editor.remove(KEY_ROOT)
                 editor.remove(KEY_URI)
+                editor.remove(KEY_URI_PATH)
             } else {
                 editor.putString(KEY_ROOT, path)
                 if (uri.isNullOrBlank()) editor.remove(KEY_URI) else editor.putString(KEY_URI, uri)
+                if (uriPath.isNullOrBlank()) editor.remove(KEY_URI_PATH) else editor.putString(KEY_URI_PATH, uriPath)
             }
             editor.apply()
         }
@@ -93,17 +101,24 @@ object GamePathResolver {
         val absoluteLike = relative.startsWith("Android/") ||
             relative.startsWith("storage/") ||
             relative.startsWith("sdcard/") ||
-            relative.startsWith("/") ||
-            (initialRelative != null && relative.startsWith(initialRelative))
+            relative.startsWith("/")
         val external = Environment.getExternalStorageDirectory().absolutePath
-        val bases = buildList {
-            if (initialRelative != null && !absoluteLike) add("$external/$initialRelative")
-            add(external)
-            add("/sdcard")
-            addAll(roots)
-            if (provider != "primary") add("/storage/$provider")
-        }.distinct()
-        return bases.map { File(it, relative).absolutePath }.distinct()
+        val candidates = buildList {
+            if (absoluteLike) {
+                add(File(external, relative).absolutePath)
+                add(File("/$relative").absolutePath)
+            } else {
+                add(File(external, relative).absolutePath)
+                add(File("/sdcard", relative).absolutePath)
+                if (initialRelative != null && !relative.startsWith(initialRelative)) {
+                    add(File(File(external, initialRelative), relative).absolutePath)
+                }
+            }
+            addAll(roots.map { File(it, relative).absolutePath })
+            if (provider != "primary") add(File("/storage/$provider", relative).absolutePath)
+        }
+        val existing = candidates.filter { File(it).exists() }
+        return (existing + candidates).distinct()
     }
 
     fun persist(context: Context, uri: Uri) {
@@ -119,12 +134,15 @@ class GamePathManager(private val app: Application) {
     val root: StateFlow<String?> = _root.asStateFlow()
     private val _treeUri = MutableStateFlow(GamePathStore.readUri(app))
     val treeUri: StateFlow<String?> = _treeUri.asStateFlow()
+    private val _treeUriPath = MutableStateFlow(GamePathStore.readUriPath(app))
+    val treeUriPath: StateFlow<String?> = _treeUriPath.asStateFlow()
 
-    fun setRoot(path: String?, uri: String?) {
+    fun setRoot(path: String?, uri: String?, uriPath: String? = null) {
         val normalized = GamePathStore.normalize(path)
         _root.value = normalized
         _treeUri.value = uri?.takeIf { normalized != null }
-        GamePathStore.write(app, normalized, _treeUri.value)
+        _treeUriPath.value = uriPath?.takeIf { normalized != null }
+        GamePathStore.write(app, normalized, _treeUri.value, _treeUriPath.value)
     }
 
     fun clearRoot() = setRoot(null, null)

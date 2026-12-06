@@ -3,6 +3,7 @@ package com.yoriva.patcher
 import android.app.Application
 import android.os.Build
 import android.os.Environment
+import com.yoriva.patcher.StorageAccess
 import com.yoriva.data.BundleProvider
 import com.yoriva.data.ReleaseRepository
 import com.yoriva.jobs.JobProgress
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
+import java.io.IOException
 
 class AddonsManager(
     private val app: Application,
@@ -41,9 +43,18 @@ class AddonsManager(
     }
 
     internal fun resolveGameRoot(): String =
-        EngineProbe.resolveGameRoot(app, defaultGameId)
+        GamePathStore.read(app) ?: EngineProbe.resolveGameRoot(app, defaultGameId)
 
-    private fun gameDirFor(gameId: String): String = "${resolveGameRoot()}/$gameId"
+    fun setGameRoot(path: String?) {
+        val root = GamePathStore.normalize(path) ?: path?.trimEnd('/')?.takeIf { it.isNotBlank() } ?: resolveGameRoot()
+        _installPath.value = "$root/$defaultGameId"
+        _installed.value = isInstalledOnDisk()
+    }
+
+    private fun gameDirFor(gameId: String): String {
+        val root = GamePathStore.read(app) ?: resolveGameRoot()
+        return "$root/$gameId"
+    }
 
     private val _installPath = MutableStateFlow(gameDirFor(defaultGameId))
     val installPath: StateFlow<String> = _installPath.asStateFlow()
@@ -84,6 +95,13 @@ class AddonsManager(
             }
             _addons.value = AddonsState.Downloading(1f, "Extracting into ${_installPath.value.substringAfterLast("/")}…")
             val target = File(_installPath.value)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                if (!Environment.isExternalStorageManager() && GamePathStore.readUri(app).isNullOrBlank()) {
+                    throw IOException("Storage access is required before extracting addons into ${target.path}")
+                }
+            } else if (!StorageAccess.hasLegacyWriteAccess(app)) {
+                throw IOException("Storage access is required before extracting addons into ${target.path}")
+            }
             val count = unzipInto(zip, target)
             patchMetamodConfig(target, abiProvider())
             val gamedataToggled = applyGamedataAbiPolicy(target, abiProvider())
@@ -106,9 +124,11 @@ class AddonsManager(
             if (reportJob) JobProgress.clear(PatcherViewModel.JOB_ADDONS)
             throw c
         } catch (t: Throwable) {
-            _addons.value = AddonsState.Error(t.message ?: "Unknown error")
+            val target = File(_installPath.value)
+            val msg = if (t is java.io.IOException) StorageAccess.explainWriteFailure(app, target, t) else (t.message ?: "Unknown error")
+            _addons.value = AddonsState.Error(msg)
             if (reportJob) {
-                JobProgress.finish(app, PatcherViewModel.JOB_ADDONS, t.message ?: "Install failed", ok = false)
+                JobProgress.finish(app, PatcherViewModel.JOB_ADDONS, msg, ok = false)
             }
             false
         }
@@ -126,16 +146,16 @@ class AddonsManager(
 
     fun autoInstallAddons() {
         scope.launch(Dispatchers.IO) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
-                return@launch
-            }
             val gameDir = File(_installPath.value)
             if (!gameDir.exists()) return@launch
             if (File(gameDir, "addons/amxmodx/configs/amxx.cfg").isFile &&
                 File(gameDir, "addons/metamod/config.ini").isFile
             ) {
                 _installed.value = true
-                applyGamedataAbiPolicy(gameDir, abiProvider())
+                runCatching { applyGamedataAbiPolicy(gameDir, abiProvider()) }
+                return@launch
+            }
+            if (!StorageAccess.hasLegacyWriteAccess(app) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
                 return@launch
             }
             fetchAndInstallAddonsNow(reportJob = false)

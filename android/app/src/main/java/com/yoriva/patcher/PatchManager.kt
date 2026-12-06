@@ -2,6 +2,8 @@ package com.yoriva.patcher
 
 import android.app.Application
 import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.core.content.FileProvider
 import com.yoriva.data.BundleProvider
 import com.yoriva.data.ReleaseRepository
@@ -184,7 +186,7 @@ class PatchManager(
             return zip
         }
         onStatus("Extracting game content…")
-        gameDir.mkdirs()
+        runCatching { StorageAccess.ensureWritableDirectory(gameDir) }
         unzipInto(zip, gameDir)
         val stillMissing = missingGameAssets(gameDir)
         if (stillMissing.isNotEmpty()) {
@@ -197,28 +199,140 @@ class PatchManager(
     }
 
     fun unzipInto(zip: File, target: File): Int {
+        val directOk = runCatching {
+            StorageAccess.ensureWritableDirectory(target)
+            val probe = File(target, ".yoriva-write-probe-${System.nanoTime()}")
+            StorageAccess.writeFileAtomically(probe, byteArrayOf(1))
+            probe.delete()
+            true
+        }.getOrDefault(false)
+        if (directOk) return unzipIntoDirect(zip, target)
+
+        val treeUri = GamePathStore.readUri(app)?.let(Uri::parse)
+        val canUseTree = treeUri != null && runCatching {
+            app.contentResolver.persistedUriPermissions.any { it.uri == treeUri && it.isWritePermission }
+        }.getOrDefault(false)
+        if (canUseTree) {
+            val treePath = GamePathStore.readUriPath(app)
+            val targetPath = target.absolutePath.trimEnd('/')
+            if (treePath != null) {
+                val rootPath = treePath.trimEnd('/')
+                if (targetPath == rootPath || targetPath.startsWith("$rootPath/")) {
+                    val rel = targetPath.removePrefix(rootPath).trimStart('/')
+                    return unzipIntoTree(zip, treeUri!!, rel)
+                }
+            }
+            // Fallback: selected folder is the cstrike root.
+            return unzipIntoTree(zip, treeUri!!, "")
+        }
+
+        throw IOException(
+            "Cannot write to ${target.path}. Grant All files access or pick the cstrike folder again in Settings."
+        )
+    }
+
+    private fun unzipIntoDirect(zip: File, target: File): Int {
         var count = 0
+        StorageAccess.ensureWritableDirectory(target)
         java.util.zip.ZipFile(zip).use { zf ->
             zf.entries().asSequence().forEach { entry ->
                 val name = entry.name
                 if (name.isBlank()) return@forEach
                 val out = File(target, name)
                 if (!out.canonicalPath.startsWith(target.canonicalPath + File.separator)) {
-                    throw IOException("Unsafe path in addons zip: $name")
+                    throw IOException("Unsafe path in zip: $name")
                 }
                 if (entry.isDirectory) {
-                    out.mkdirs()
+                    StorageAccess.ensureWritableDirectory(out)
                     return@forEach
                 }
                 if (com.yoriva.patcher.PatcherViewModel.PROTECTED_ADDON_CONFIGS.contains(name) && out.exists()) return@forEach
-                out.parentFile?.mkdirs()
-                zf.getInputStream(entry).use { input ->
-                    out.outputStream().use { output -> input.copyTo(output) }
-                }
+                out.parentFile?.let { StorageAccess.ensureWritableDirectory(it) }
+                StorageAccess.writeStreamAtomically(out) { zf.getInputStream(entry) }
                 count++
             }
         }
         return count
+    }
+
+    private fun unzipIntoTree(zip: File, treeUri: Uri, relativeRoot: String): Int {
+        var count = 0
+        val resolver = app.contentResolver
+        val pickedRoot = DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri))
+        val baseParts = relativeRoot.trim('/').split('/').filter { it.isNotBlank() }
+        val rootDoc = ensureTreeDir(resolver, treeUri, pickedRoot, baseParts)
+        java.util.zip.ZipFile(zip).use { zf ->
+            zf.entries().asSequence().forEach { entry ->
+                val name = entry.name.trim('/').takeIf { it.isNotBlank() } ?: return@forEach
+                val parts = name.split('/').filter { it.isNotBlank() }
+                if (parts.any { it == "." || it == ".." }) throw IOException("Unsafe path in zip: $name")
+                if (entry.isDirectory) {
+                    ensureTreeDir(resolver, treeUri, rootDoc, parts)
+                    return@forEach
+                }
+                val target = treeDocForPath(resolver, treeUri, rootDoc, parts)
+                val fullName = parts.joinToString("/")
+                if (com.yoriva.patcher.PatcherViewModel.PROTECTED_ADDON_CONFIGS.contains(fullName) && target != null) return@forEach
+                val parent = ensureTreeDir(resolver, treeUri, rootDoc, parts.dropLast(1))
+                val fileName = parts.last()
+                val mime = guessMime(fileName)
+                val doc = target ?: DocumentsContract.createDocument(resolver, parent, mime, fileName)
+                    ?: throw IOException("Cannot create document: $fullName")
+                resolver.openOutputStream(doc, "wt")?.use { output ->
+                    zf.getInputStream(entry).use { input -> input.copyTo(output) }
+                } ?: throw IOException("Cannot open document for writing: $fullName")
+                count++
+            }
+        }
+        return count
+    }
+
+    private fun ensureTreeDir(resolver: android.content.ContentResolver, treeUri: Uri, root: Uri, parts: List<String>): Uri {
+        var current = root
+        for (part in parts) {
+            val existing = findTreeChild(resolver, treeUri, current, part)
+            current = if (existing != null) {
+                existing
+            } else {
+                DocumentsContract.createDocument(resolver, current, DocumentsContract.Document.MIME_TYPE_DIR, part)
+                    ?: throw IOException("Cannot create directory: $part")
+            }
+        }
+        return current
+    }
+
+    private fun treeDocForPath(resolver: android.content.ContentResolver, treeUri: Uri, root: Uri, parts: List<String>): Uri? {
+        var current = root
+        for (part in parts) {
+            current = findTreeChild(resolver, treeUri, current, part) ?: return null
+        }
+        return current
+    }
+
+    private fun findTreeChild(resolver: android.content.ContentResolver, treeUri: Uri, parent: Uri, name: String): Uri? {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, DocumentsContract.getDocumentId(parent))
+        resolver.query(childrenUri, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
+            val idCol = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameCol = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            while (c.moveToNext()) {
+                if (c.getString(nameCol) == name) {
+                    return DocumentsContract.buildDocumentUriUsingTree(treeUri, c.getString(idCol))
+                }
+            }
+        }
+        return null
+    }
+
+    private fun guessMime(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
+        "txt", "cfg", "ini", "rc", "lst", "sma", "inc", "log" -> "text/plain"
+        "json" -> "application/json"
+        "bmp" -> "image/bmp"
+        "png" -> "image/png"
+        "wav" -> "audio/wav"
+        "mp3" -> "audio/mpeg"
+        "so" -> "application/octet-stream"
+        "zip" -> "application/zip"
+        else -> "application/octet-stream"
     }
 
     fun patchMetamodConfig(gameDir: File, abi: String) {
@@ -227,17 +341,20 @@ class PatchManager(
             "armeabi-v7a" -> "armv7l"
             else -> return
         }
-        val metamodDir = File(gameDir, "addons/metamod").apply { mkdirs() }
+        val metamodDir = File(gameDir, "addons/metamod")
+        StorageAccess.ensureWritableDirectory(metamodDir)
         val configFile = File(metamodDir, "config.ini")
         val gamedllLine = "gamedll dlls/libcs_android_${suffix}.so"
-        if (configFile.exists()) {
+        val configText = if (configFile.exists()) {
             val lines = configFile.readLines().toMutableList()
             val idx = lines.indexOfFirst { it.startsWith("gamedll") }
             if (idx >= 0) lines[idx] = gamedllLine else lines.add(0, gamedllLine)
-            configFile.writeText(lines.joinToString("\n"))
+            lines.joinToString("\n")
         } else {
-            configFile.writeText("$gamedllLine\n")
+            "$gamedllLine\n"
         }
+        StorageAccess.writeFileAtomically(configFile, configText.toByteArray())
+
         val pluginsFile = File(metamodDir, "plugins.ini")
         val plugins = buildString {
             append("; Metamod plugins.ini\n")
@@ -247,7 +364,7 @@ class PatchManager(
             append("; YaPB Counter-Strike bot\n")
             append("linux addons/yapb/bin/libyapb.so\n")
         }
-        pluginsFile.writeText(plugins)
+        StorageAccess.writeFileAtomically(pluginsFile, plugins.toByteArray())
     }
 
     fun applyGamedataAbiPolicy(gameDir: File, abi: String): Boolean {
@@ -444,8 +561,10 @@ class PatchManager(
                     _pendingInstall.value = installIntentFor(out)
                 }
             } catch (t: Throwable) {
-                _patch.value = PatchUiState.Failed(t.message ?: "Unknown error")
-                JobProgress.finish(app, com.yoriva.patcher.PatcherViewModel.JOB_PATCH, t.message ?: "Patch failed", ok = false)
+                val gameDir = File(installPathProvider())
+                val msg = if (t is IOException) StorageAccess.explainWriteFailure(app, gameDir, t) else (t.message ?: "Unknown error")
+                _patch.value = PatchUiState.Failed(msg)
+                JobProgress.finish(app, com.yoriva.patcher.PatcherViewModel.JOB_PATCH, msg, ok = false)
                 installAfterPatch = false
             }
         }
