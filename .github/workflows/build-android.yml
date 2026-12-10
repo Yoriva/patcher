@@ -135,11 +135,18 @@ jobs:
         shell: bash
         run: |
           cd android/app/build/outputs/apk/release
-          APK=$(ls *.apk 2>/dev/null | head -1)
-          if [ -n "$APK" ]; then
-            mv "$APK" "${APK_NAME:-yoriva_continuous.apk}"
-            echo "Renamed: ${APK_NAME:-yoriva_continuous.apk}"
-          fi
+          BASE="${APK_NAME:-yoriva_continuous.apk}"
+          BASE="${BASE%.apk}"
+          for abi in arm64-v8a armeabi-v7a; do
+            src="app-${abi}-release.apk"
+            test -f "$src" || { echo "ERROR: $src not found"; ls -l; exit 1; }
+            mv "$src" "${BASE}_${abi}.apk"
+            echo "Renamed: ${BASE}_${abi}.apk"
+          done
+          test -f app-universal-release.apk || { echo "ERROR: app-universal-release.apk not found"; ls -l; exit 1; }
+          mv app-universal-release.apk "${APK_NAME:-yoriva_continuous.apk}"
+          echo "Renamed: ${APK_NAME:-yoriva_continuous.apk} (universal fallback)"
+          ls -lh *.apk
           echo "${APP_VERSION_NAME:-unknown}" > "$GITHUB_WORKSPACE/version.txt"
           cat "$GITHUB_WORKSPACE/version.txt"
 

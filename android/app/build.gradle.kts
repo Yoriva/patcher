@@ -59,11 +59,21 @@ android {
         compose = true
         buildConfig = true
     }
+    splits {
+        abi {
+            enable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = true
+        }
+    }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
         jniLibs {
             useLegacyPackaging = true
-            keepDebugSymbols.add("**/*.so")
+            // No keepDebugSymbols: AGP strips .debug_* / .symtab from .so files.
+            // The bundled amxxpc libraries otherwise carry ~5 MB of debug info
+            // (from the statically linked libc++) in every APK.
         }
     }
 }

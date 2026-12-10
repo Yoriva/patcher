@@ -198,16 +198,28 @@ class UpdateManager(
             _appUpdate.value = AppUpdate.Checking(manual = manual, mandatory = mandatoryNow)
             try {
                 val latest = ReleaseRepository.latestReleaseTag(PatcherViewModel.APP_RELEASE_REPO)
-                val (tag, apkName) = if (latest != null) {
-                    latest to PatcherViewModel.RELEASE_APK
+                val continuous = latest == null
+                val tag = latest ?: PatcherViewModel.CONTINUOUS_TAG
+                val deviceAbi = preferredAbi()
+                val splitApkName = if (continuous) {
+                    "yoriva_continuous_${deviceAbi}.apk"
                 } else {
-                    PatcherViewModel.CONTINUOUS_TAG to PatcherViewModel.CONTINUOUS_APK
+                    "yoriva_${deviceAbi}.apk"
+                }
+                val universalApkName = if (continuous) {
+                    PatcherViewModel.CONTINUOUS_APK
+                } else {
+                    PatcherViewModel.RELEASE_APK
                 }
                 val versionUrl = "${ReleaseRepository.assetUrl(PatcherViewModel.APP_RELEASE_REPO, tag, PatcherViewModel.VERSION_FILE)}?t=${System.currentTimeMillis()}"
                 val remoteVersion = ReleaseRepository.fetchText(versionUrl)
                     ?: throw IOException("Could not reach GitHub releases")
-                val apkUrl = ReleaseRepository.assetUrl(PatcherViewModel.APP_RELEASE_REPO, tag, apkName)
-                val apkSize = ReleaseRepository.probeSize(apkUrl)
+                var apkUrl = ReleaseRepository.assetUrl(PatcherViewModel.APP_RELEASE_REPO, tag, splitApkName)
+                var apkSize = ReleaseRepository.probeSize(apkUrl)
+                if (apkSize == null || apkSize <= 0L) {
+                    apkUrl = ReleaseRepository.assetUrl(PatcherViewModel.APP_RELEASE_REPO, tag, universalApkName)
+                    apkSize = ReleaseRepository.probeSize(apkUrl)
+                }
                 val ours = installedVersion()
                 val localSize = installedApkSize()
                 val needsUpdate = isRemoteNewer(
@@ -436,6 +448,12 @@ class UpdateManager(
         } else {
             true
         }
+
+    private fun preferredAbi(): String = when {
+        "arm64-v8a" in Build.SUPPORTED_64_BIT_ABIS -> "arm64-v8a"
+        "armeabi-v7a" in Build.SUPPORTED_ABIS -> "armeabi-v7a"
+        else -> Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
+    }
 
     private fun installedVersion(): String? = runCatching {
         if (Build.VERSION.SDK_INT >= 33) {

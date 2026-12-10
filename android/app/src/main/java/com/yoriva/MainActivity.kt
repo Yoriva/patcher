@@ -210,11 +210,16 @@ fun PatcherApp(vm: PatcherViewModel) {
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                storageGranted = hasStorageAccess(context)
-                notificationsGranted = hasNotificationsAccess(context)
-                vm.refreshGameInstalled()
-                vm.onResumeAppUpdate()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    storageGranted = hasStorageAccess(context)
+                    notificationsGranted = hasNotificationsAccess(context)
+                    vm.refreshGameInstalled()
+                    vm.onResumeAppUpdate()
+                    vm.onAppForeground()
+                }
+                Lifecycle.Event.ON_PAUSE -> vm.onAppBackground()
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

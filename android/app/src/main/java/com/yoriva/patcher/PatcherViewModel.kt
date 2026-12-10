@@ -371,6 +371,20 @@ class PatcherViewModel(app: Application) : AndroidViewModel(app) {
         loadedBundleProvider = { bundleManager.loadedBundle },
         installPathProvider = { addonsManager.installPathValue() },
     )
+    private val musicManager = MusicManager(app, viewModelScope)
+    val musicEnabled: StateFlow<Boolean> get() = musicManager.enabled
+    val musicPlaying: StateFlow<Boolean> get() = musicManager.playing
+    val musicCover: StateFlow<android.graphics.Bitmap?> get() = musicManager.cover
+    fun setMusicEnabled(value: Boolean) = musicManager.setEnabled(value)
+    fun toggleMusicPlayback() = musicManager.togglePlayback()
+    fun onAppForeground() = musicManager.onForeground()
+    fun onAppBackground() = musicManager.onBackground()
+
+    override fun onCleared() {
+        musicManager.release()
+        super.onCleared()
+    }
+
     val scripts: StateFlow<List<SmaSource>> get() = compilerManager.scripts
     val scriptRoot: StateFlow<String?> get() = compilerManager.scriptRoot
     val outputRoot: StateFlow<String?> get() = compilerManager.outputRoot
