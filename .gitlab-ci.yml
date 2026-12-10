@@ -517,7 +517,7 @@ PY
         echo "== Release (rolling continuous) =="
         if gh release view continuous >/dev/null 2>&1; then
           gh api -X PATCH "repos/$GH_REPO/git/refs/tags/continuous" \
-            -f sha="$CI_COMMIT_SHA" -f force=true >/dev/null || true
+            -f sha="$CI_COMMIT_SHA" -F force=true >/dev/null || true
         else
           gh release create continuous --target "$CI_COMMIT_SHA" \
             --title "Yoriva Continuous" \
