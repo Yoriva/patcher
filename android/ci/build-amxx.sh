@@ -623,6 +623,28 @@ if d != orig:
     open(p, 'w').write(d)
     print('   patched qstring.h STRING/MAKE_STRING for signed Xash64 offsets')
 " "$REAPI"
+# With PAWN_CELL_SIZE=64, cell/ucell arguments make getApiType() ambiguous
+# (long long / unsigned long match int, unsigned and ULONG equally badly).
+# Add exact overloads for 64-bit cells only. Idempotent: runs on every build.
+python3 -c "
+import os, sys
+reapi = sys.argv[1]
+p = os.path.join(reapi, 'src', 'hook_callback.h')
+d = open(p).read()
+orig = d
+old = 'inline AType getApiType(ULONG)          { return ATYPE_INTEGER; }'
+new = old + chr(10) + '#if PAWN_CELL_SIZE == 64' + chr(10) + \
+    'inline AType getApiType(cell)           { return ATYPE_INTEGER; }' + chr(10) + \
+    'inline AType getApiType(ucell)          { return ATYPE_INTEGER; }' + chr(10) + \
+    '#endif'
+if old in d and 'getApiType(cell)' not in d:
+    d = d.replace(old, new)
+if d == orig and 'getApiType(cell)' not in d:
+    sys.exit('ERROR: hook_callback.h getApiType(ULONG) overload not found in ' + p)
+if d != orig:
+    open(p, 'w').write(d)
+    print('   patched hook_callback.h getApiType cell/ucell overloads for PAWN_CELL_SIZE=64')
+" "$REAPI"
 # PAWN_CELL_SIZE must match the ABI cell size: ReAPI's bundled
 # amxxmodule.h defaults to 32-bit cells, which misreads every native's
 # params on the 64-bit runtime (RegisterHookChain always saw func id 0).
