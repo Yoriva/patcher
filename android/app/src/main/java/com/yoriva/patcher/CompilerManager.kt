@@ -177,6 +177,31 @@ class CompilerManager(
         scriptWatchJob = null
     }
 
+    /**
+     * Per-batch preparation shared by every worker. Resolving the include
+     * cache and the output directory through SAF costs far more than a
+     * single compile, so [compileAll] does it once and workers reuse the
+     * result; workers that each re-walked the include tree stalled in
+     * lockstep batches of exactly the worker count.
+     */
+    private data class BatchContext(
+        val compiler: File?,
+        val scriptDirPath: String?,
+        /** Cached include dir for [scriptDirPath]'s scripting folder (null: direct-FS or no include dir). */
+        val include: File?,
+        /** Output dir for [scriptDirPath], already ensured to exist. */
+        val compiledDir: File?,
+    )
+
+    private fun compiledDirFor(scriptDir: File, gameDir: File): File {
+        val scriptIsShipped = scriptDir.name == "scripting" &&
+            scriptDir.parentFile?.name == "amxmodx" &&
+            (GameStorage.isDirectory(app, gameDir, gameDir) || GameStorage.hasTree(app))
+        val outputRoot = _outputRoot.value?.let { File(it) }?.takeIf { GameStorage.isDirectory(app, gameDir, it) }
+        return outputRoot
+            ?: if (scriptIsShipped) File(gameDir, "addons/amxmodx/plugins") else File(scriptDir, "compiled")
+    }
+
     fun compile(source: SmaSource) = compileAll(listOf(source))
 
     fun compileAll(sources: List<SmaSource>) {
@@ -197,13 +222,36 @@ class CompilerManager(
             } catch (_: Throwable) {
                 null
             }
+            // Resolve everything SAF-expensive once for the whole batch:
+            // the include-cache walk/fill and the output directory.
+            val batchGameDir = File(installPathProvider())
+            val batchCompiledDir = scriptFolder?.let { sd ->
+                runCatching {
+                    val cd = compiledDirFor(sd, batchGameDir)
+                    GameStorage.ensureDirectory(app, batchGameDir, cd)
+                    cd
+                }.getOrNull()
+            }
+            val batchInclude = scriptFolder?.let { sd ->
+                val inc = File(sd, "include")
+                // A direct-FS include dir is used in place by the workers;
+                // only the SAF case needs the cached copy, resolved here.
+                if (inc.isDirectory) null
+                else runCatching { cachedIncludeDir(batchGameDir, inc) }.getOrNull()
+            }
+            val batch = BatchContext(
+                compiler = preparedCompiler,
+                scriptDirPath = scriptFolder?.absolutePath,
+                include = batchInclude,
+                compiledDir = batchCompiledDir,
+            )
             _compile.value = CompileState.Compiling("0/$total · ${sources.first().name}")
             kotlinx.coroutines.coroutineScope {
                 sources.mapIndexed { index, source ->
                     async(Dispatchers.IO) {
                         gate.withPermit {
                             val outcome = try {
-                                compileOne(source, preparedCompiler)
+                                compileOne(source, batch)
                             } catch (t: Throwable) {
                                 false to (t.message ?: "Compile error")
                             }
@@ -260,7 +308,7 @@ class CompilerManager(
 
     private fun compileOne(
         source: SmaSource,
-        preparedCompiler: File? = null,
+        batch: BatchContext? = null,
     ): Pair<Boolean, String> {
         val f = File(source.path)
         val gameDir = File(installPathProvider())
@@ -269,19 +317,18 @@ class CompilerManager(
         if (!directSource && sourceText == null) error("Source not found: ${source.name}")
         val scriptDir = f.parentFile ?: error("Bad source path")
         val includeDir = File(scriptDir, "include")
-        val amxxpc = preparedCompiler ?: prepareCompiler(scriptDir) ?: error(
+        val useBatch = batch != null && batch.scriptDirPath != null &&
+            batch.scriptDirPath == scriptDir.absolutePath
+        val amxxpc = batch?.compiler ?: prepareCompiler(scriptDir) ?: error(
             "Compiler (amxxpc) is missing from this build.\n" +
                 "Install the latest Yoriva APK from the Releases page — it bundles the on-device compiler — then try again.\n" +
                 "Alternatively, place an amxxpc binary next to your .sma files."
         )
-        val scriptDirName = scriptDir.name
-        val scriptIsShipped = scriptDirName == "scripting" &&
-            scriptDir.parentFile?.name == "amxmodx" &&
-            (GameStorage.isDirectory(app, gameDir, gameDir) || GameStorage.hasTree(app))
-        val outputRoot = _outputRoot.value?.let { File(it) }?.takeIf { GameStorage.isDirectory(app, gameDir, it) }
-        val compiledDir = outputRoot
-            ?: if (scriptIsShipped) File(gameDir, "addons/amxmodx/plugins") else File(scriptDir, "compiled")
-        runCatching { GameStorage.ensureDirectory(app, gameDir, compiledDir) }
+        val batchCompiledDir = if (useBatch) batch?.compiledDir else null
+        val compiledDir = batchCompiledDir ?: compiledDirFor(scriptDir, gameDir)
+        if (batchCompiledDir == null) {
+            runCatching { GameStorage.ensureDirectory(app, gameDir, compiledDir) }
+        }
         val needsTemp = !directSource || !compiledDir.isDirectory
         val tempDir = if (needsTemp) File(app.cacheDir, "amxxc-${System.nanoTime()}").apply { mkdirs() } else null
         try {
@@ -291,7 +338,8 @@ class CompilerManager(
                 f
             }
             val includeOnDisk = if (tempDir != null) {
-                cachedIncludeDir(gameDir, includeDir) ?: if (GameStorage.isDirectory(app, gameDir, includeDir)) {
+                (if (useBatch) batch?.include else null)
+                    ?: cachedIncludeDir(gameDir, includeDir) ?: if (GameStorage.isDirectory(app, gameDir, includeDir)) {
                     val tempInclude = File(tempDir, "include")
                     tempInclude.mkdirs()
                     materializeDirectory(gameDir, includeDir, tempInclude)
@@ -343,11 +391,18 @@ class CompilerManager(
             val output = process.inputStream.bufferedReader().use { it.readText() }
             val exit = process.waitFor()
             var ok = exit == 0
-            if (exit == 0 && tempDir != null && outPath.exists()) {
-                runCatching { GameStorage.writeBytes(app, gameDir, outTarget, outPath.readBytes()) }
-            }
-            val targetExists = if (tempDir != null) {
-                runCatching { GameStorage.exists(app, gameDir, outTarget, false) }.getOrDefault(false)
+            // The SAF write itself reports success; re-checking existence
+            // through SAF would cost another full path resolution per
+            // compile (and could pass on a stale .amxx from an earlier run).
+            val outputReady = if (tempDir != null) {
+                if (exit == 0 && outPath.exists()) {
+                    runCatching {
+                        GameStorage.writeBytes(app, gameDir, outTarget, outPath.readBytes())
+                        true
+                    }.getOrDefault(false)
+                } else {
+                    false
+                }
             } else {
                 outTarget.exists()
             }
@@ -359,7 +414,7 @@ class CompilerManager(
                         (if (kernel != null && kernel.exists()) ", kernel=${kernel.length()} bytes" else ", no kernel") +
                         "]")
                 }
-                if (exit != 0 || !targetExists) {
+                if (exit != 0 || !outputReady) {
                     ok = false
                     append("\nCompile failed.")
                 }
