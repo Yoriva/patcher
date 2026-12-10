@@ -782,6 +782,36 @@ if d != orig:
     open(p, 'w').write(d)
     print('   patched mod_regamedll_api.cpp loaded-module fallback for Android gamedll path')
 " "$REAPI"
+# Cross-DSO dynamic_cast never matches here: ReAPI and libcs each carry
+# their own typeinfo copies (RTLD_LOCAL), so every RTTI class check fails
+# (get_member/set_member report "has no refs to the base class",
+# CHECK_INSTANCE_OF rejects every entity). Downgrade the checks to null
+# checks: member offsets are still applied exactly as upstream.
+python3 -c "
+import os, sys
+reapi = sys.argv[1]
+jobs = [
+    (os.path.join(reapi, 'src', 'member_list.cpp'),
+     'return dynamic_cast<cx *>((cx::BaseClass *)pEntity) != nullptr;',
+     'return pEntity != nullptr;'),
+    (os.path.join(reapi, 'src', 'natives', 'natives_helper.h'),
+     'dynamic_cast<x *>((x::BaseClass *)y) == nullptr',
+     'y == nullptr'),
+    (os.path.join(reapi, 'src', 'entity_callback_dispatcher.cpp'),
+     'CBaseToggle *pEntityToggle = dynamic_cast<CBaseToggle *>(pEntity);',
+     'CBaseToggle *pEntityToggle = static_cast<CBaseToggle *>(pEntity);'),
+]
+for p, old, new in jobs:
+    d = open(p).read()
+    orig = d
+    if old in d:
+        d = d.replace(old, new)
+    if d == orig and new not in d:
+        sys.exit('ERROR: dynamic_cast site not found in ' + p)
+    if d != orig:
+        open(p, 'w').write(d)
+        print('   patched %s dynamic_cast check for cross-DSO RTTI' % os.path.basename(p))
+" "$REAPI"
 # PAWN_CELL_SIZE must match the ABI cell size: ReAPI's bundled
 # amxxmodule.h defaults to 32-bit cells, which misreads every native's
 # params on the 64-bit runtime (RegisterHookChain always saw func id 0).
