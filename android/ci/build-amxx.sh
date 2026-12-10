@@ -682,6 +682,48 @@ if d != orig:
     open(p, 'w').write(d)
     print('   patched natives_common.cpp maxlen min<cell> for PAWN_CELL_SIZE=64')
 " "$REAPI"
+# natives_members.cpp: Pawn arrays are cell arrays. int* aliases of the
+# cell* value/dest pointers fail to compile at PAWN_CELL_SIZE=64, and the
+# (float*) cast for MEMBER_DOUBLE reads half of a 64-bit REAL (double).
+python3 -c "
+import os, sys
+reapi = sys.argv[1]
+p = os.path.join(reapi, 'src', 'natives', 'natives_members.cpp')
+d = open(p).read()
+orig = d
+d = d.replace('int *pSignals = value;', 'cell *pSignals = value;')
+d = d.replace('int *pSignals = dest;', 'cell *pSignals = dest;')
+d = d.replace('set_member<double>(pdata, member->offset, *(float *)value, element);',
+              'set_member<double>(pdata, member->offset, *(REAL *)value, element);')
+if d == orig and 'cell *pSignals = value;' not in d:
+    sys.exit('ERROR: natives_members.cpp pSignals lines not found in ' + p)
+if d != orig:
+    open(p, 'w').write(d)
+    print('   patched natives_members.cpp pSignals cell* and REAL cast for PAWN_CELL_SIZE=64')
+" "$REAPI"
+# natives_common.cpp GetSequenceInfo: by-ref Pawn args are cell (flags) and
+# REAL (floats; double at 64-bit). Writing through int*/float* aliases only
+# touches half of each cell. Use locals, then write back through cell*/REAL*.
+python3 -c "
+import os, sys
+reapi = sys.argv[1]
+p = os.path.join(reapi, 'src', 'natives', 'natives_common.cpp')
+d = open(p).read()
+orig = d
+old = '\tint* pflags = reinterpret_cast<int*>(getAmxAddr(amx, params[arg_flags]));\n\tfloat* pframerate = reinterpret_cast<float*>(getAmxAddr(amx, params[arg_framerate]));\n\tfloat* pgroundspeed = reinterpret_cast<float*>(getAmxAddr(amx, params[arg_groundspeed]));'
+new = '\tint flags = 0;\n\tfloat framerate = 0.0f;\n\tfloat groundspeed = 0.0f;'
+if old in d:
+    d = d.replace(old, new)
+old2 = 'return (cell)GetSequenceInfo2(pEntity, pflags, pframerate, pgroundspeed);'
+new2 = 'bool seqret = GetSequenceInfo2(pEntity, &flags, &framerate, &groundspeed);\n\n\t*reinterpret_cast<cell *>(getAmxAddr(amx, params[arg_flags])) = flags;\n\t*reinterpret_cast<REAL *>(getAmxAddr(amx, params[arg_framerate])) = framerate;\n\t*reinterpret_cast<REAL *>(getAmxAddr(amx, params[arg_groundspeed])) = groundspeed;\n\n\treturn (cell)seqret;'
+if old2 in d:
+    d = d.replace(old2, new2)
+if d == orig and 'bool seqret = GetSequenceInfo2' not in d:
+    sys.exit('ERROR: natives_common.cpp GetSequenceInfo block not found in ' + p)
+if d != orig:
+    open(p, 'w').write(d)
+    print('   patched natives_common.cpp GetSequenceInfo by-ref writes for PAWN_CELL_SIZE=64')
+" "$REAPI"
 # PAWN_CELL_SIZE must match the ABI cell size: ReAPI's bundled
 # amxxmodule.h defaults to 32-bit cells, which misreads every native's
 # params on the 64-bit runtime (RegisterHookChain always saw func id 0).
