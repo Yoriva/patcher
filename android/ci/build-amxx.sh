@@ -645,6 +645,25 @@ if d != orig:
     open(p, 'w').write(d)
     print('   patched hook_callback.h getApiType cell/ucell overloads for PAWN_CELL_SIZE=64')
 " "$REAPI"
+# hook_manager.h declares addHandler returning cell, but hook_manager.cpp
+# defines it returning int. Identical types at PAWN_CELL_SIZE=32, a hard
+# error at 64. Make the definition match the declaration on both ABIs.
+python3 -c "
+import os, sys
+reapi = sys.argv[1]
+p = os.path.join(reapi, 'src', 'hook_manager.cpp')
+d = open(p).read()
+orig = d
+old = 'int CHookManager::addHandler(AMX *amx, int func, const char *funcname, int forward, bool post) const'
+new = 'cell CHookManager::addHandler(AMX *amx, int func, const char *funcname, int forward, bool post) const'
+if old in d:
+    d = d.replace(old, new)
+if d == orig and new not in d:
+    sys.exit('ERROR: hook_manager.cpp addHandler definition not found in ' + p)
+if d != orig:
+    open(p, 'w').write(d)
+    print('   patched hook_manager.cpp addHandler return type to cell')
+" "$REAPI"
 # PAWN_CELL_SIZE must match the ABI cell size: ReAPI's bundled
 # amxxmodule.h defaults to 32-bit cells, which misreads every native's
 # params on the 64-bit runtime (RegisterHookChain always saw func id 0).
