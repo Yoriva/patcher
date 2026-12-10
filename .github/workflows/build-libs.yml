@@ -497,6 +497,31 @@ jobs:
             test -f "$YAPB_DEST/conf/gamedef.cfg"
             if find "$YAPB_DEST" -type f -iname '*.dll' | grep -q .; then echo "::error::unexpected DLL bundled in addons/yapb"; exit 1; fi
 
+            # Refresh ReAPI scripting includes from the same ReAPI checkout
+            # the module was compiled from. The restored addons tree may
+            # carry an older include set than the shipped module (e.g. API 3
+            # includes with an API 5 module), which stamps plugins with the
+            # wrong API major and makes them fail to load.
+            REAPI_ROOT="$GITHUB_WORKSPACE/src/reapi"
+            if [ ! -d "$REAPI_ROOT/reapi/extra/amxmodx/scripting/include" ]; then
+              REAPI_ROOT="/tmp/reapi-upstream"
+              rm -rf "$REAPI_ROOT"
+              git clone -q --depth 1 https://github.com/rehlds/ReAPI.git "$REAPI_ROOT"
+            fi
+            if [ ! -f "$REAPI_ROOT/reapi/version/reapi_version.inc" ]; then
+              rm -f "$REAPI_ROOT/reapi/version/reapi_version.inc" "$REAPI_ROOT/reapi/version/appversion.h"
+              bash "$REAPI_ROOT/reapi/version/appversion.sh" "$REAPI_ROOT" reapi
+            fi
+            REAPI_INC_DST="$GITHUB_WORKSPACE/addons/amxmodx/scripting/include"
+            mkdir -p "$REAPI_INC_DST"
+            cp "$REAPI_ROOT/reapi/extra/amxmodx/scripting/include"/reapi*.inc \
+              "$REAPI_ROOT/reapi/extra/amxmodx/scripting/include"/cssdk_const.inc \
+              "$REAPI_INC_DST/"
+            cp "$REAPI_ROOT/reapi/version/reapi_version.inc" "$REAPI_INC_DST/reapi_version.inc"
+            grep -H 'REAPI_VERSION_MAJOR\|REAPI_VERSION_MINOR\|REAPI_VERSION_PATCH' "$REAPI_INC_DST/reapi_version.inc"
+            test -f "$REAPI_INC_DST/reapi_engine.inc"
+            test -f "$REAPI_INC_DST/reapi_gamedll.inc"
+
             cd "$GITHUB_WORKSPACE"
             zip -r amxx-addons.zip addons/ -x '*.gitignore' '*.git/*' 'addons/yapb/bin/*' 'addons/yapb/*/bin/*' '*.dll'
           else
