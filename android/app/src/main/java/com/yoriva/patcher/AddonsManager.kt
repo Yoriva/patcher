@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.io.IOException
 
@@ -63,7 +65,15 @@ class AddonsManager(
         scope.launch(Dispatchers.IO) { fetchAndInstallAddonsNow(reportJob) }
     }
 
-    suspend fun fetchAndInstallAddonsNow(reportJob: Boolean = true): Boolean {
+    // Startup, patch and compile-triggered installs can overlap; serialize
+    // them so two extracts never write the same files at the same time
+    // (which could leave a half-written file, e.g. a missing .inc).
+    private val installMutex = Mutex()
+
+    suspend fun fetchAndInstallAddonsNow(reportJob: Boolean = true): Boolean =
+        installMutex.withLock { fetchAndInstallLocked(reportJob) }
+
+    private suspend fun fetchAndInstallLocked(reportJob: Boolean = true): Boolean {
         _addons.value = AddonsState.Downloading(0f, "Resolving latest release…")
         if (reportJob) {
             JobProgress.begin(app, PatcherViewModel.JOB_ADDONS, "Addons", "Resolving release…")
