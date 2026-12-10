@@ -263,8 +263,7 @@ class PatchManager(
                 val parent = ensureTreeDir(resolver, treeUri, rootDoc, parts.dropLast(1))
                 val fileName = parts.last()
                 val mime = guessMime(fileName)
-                val doc = target ?: DocumentsContract.createDocument(resolver, parent, mime, fileName)
-                    ?: throw IOException("Cannot create document: $fullName")
+                val doc = target ?: createTreeFile(resolver, parent, mime, fileName, fullName)
                 resolver.openOutputStream(doc, "wt")?.use { output ->
                     zf.getInputStream(entry).use { input -> input.copyTo(output) }
                 } ?: throw IOException("Cannot open document for writing: $fullName")
@@ -272,6 +271,41 @@ class PatchManager(
             }
         }
         return count
+    }
+
+    // Some providers (ExternalStorageProvider) append an extension derived
+    // from the mime type when creating a document, e.g. "foo.inc" created
+    // with text/plain becomes "foo.inc.txt". That silently breaks files
+    // whose exact name matters (includes). Verify the created display name
+    // and fix it up: rename first, then retry with an empty mime type.
+    private fun createTreeFile(
+        resolver: android.content.ContentResolver,
+        parent: Uri,
+        mime: String,
+        fileName: String,
+        fullName: String,
+    ): Uri {
+        fun displayNameOf(doc: Uri): String? = runCatching {
+            resolver.query(doc, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull()
+
+        var doc = DocumentsContract.createDocument(resolver, parent, mime, fileName)
+            ?: throw IOException("Cannot create document: $fullName")
+        if (displayNameOf(doc) != fileName) {
+            val renamed = runCatching { DocumentsContract.renameDocument(resolver, doc, fileName) }.getOrNull()
+            if (renamed != null) doc = renamed
+        }
+        if (displayNameOf(doc) != fileName) {
+            runCatching { DocumentsContract.deleteDocument(resolver, doc) }
+            doc = DocumentsContract.createDocument(resolver, parent, "", fileName)
+                ?: throw IOException("Cannot create document: $fullName")
+            if (displayNameOf(doc) != fileName) {
+                throw IOException("Provider renamed $fullName to ${displayNameOf(doc)}")
+            }
+        }
+        return doc
     }
 
     private fun ensureTreeDir(resolver: android.content.ContentResolver, treeUri: Uri, root: Uri, parts: List<String>): Uri {
