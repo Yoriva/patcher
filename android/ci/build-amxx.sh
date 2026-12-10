@@ -664,6 +664,24 @@ if d != orig:
     open(p, 'w').write(d)
     print('   patched hook_manager.cpp addHandler return type to cell')
 " "$REAPI"
+# natives_common.cpp: min(cell, MAX_INFO_STRING-int) deduces conflicting
+# types at PAWN_CELL_SIZE=64. Pin the template argument to cell.
+python3 -c "
+import os, sys
+reapi = sys.argv[1]
+p = os.path.join(reapi, 'src', 'natives', 'natives_common.cpp')
+d = open(p).read()
+orig = d
+old = 'size_t maxlen = (params[arg_maxlen] > 0) ? min(params[arg_maxlen], MAX_INFO_STRING) : MAX_INFO_STRING;'
+new = 'size_t maxlen = (params[arg_maxlen] > 0) ? (size_t)min<cell>(params[arg_maxlen], (cell)MAX_INFO_STRING) : (size_t)MAX_INFO_STRING;'
+if old in d:
+    d = d.replace(old, new)
+if d == orig and new not in d:
+    sys.exit('ERROR: natives_common.cpp maxlen min() line not found in ' + p)
+if d != orig:
+    open(p, 'w').write(d)
+    print('   patched natives_common.cpp maxlen min<cell> for PAWN_CELL_SIZE=64')
+" "$REAPI"
 # PAWN_CELL_SIZE must match the ABI cell size: ReAPI's bundled
 # amxxmodule.h defaults to 32-bit cells, which misreads every native's
 # params on the 64-bit runtime (RegisterHookChain always saw func id 0).
