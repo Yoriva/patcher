@@ -404,7 +404,31 @@ def main():
     p_measure.add_argument("dwarf")
     p_measure.add_argument("out")
 
+    p_all = sub.add_parser("measure-all")
+    p_all.add_argument("dwarf")
+    p_all.add_argument("out")
+    p_all.add_argument("--classes", default="")
+
     args = parser.parse_args()
+
+    if args.cmd == "measure-all":
+        # Full member maps (inherited members included, absolute offsets)
+        # for every class in the dump. Consumed to build the fakemeta
+        # 32-bit -> 64-bit pdata offset translation table; best-effort,
+        # never fails the build over a missing class.
+        layout = build_layout(parse_dwarf(args.dwarf))
+        wanted = set(args.classes.split(",")) if args.classes else None
+        rows = 0
+        with open(args.out, "w", encoding="utf-8") as handle:
+            for cls in sorted(layout):
+                if wanted is not None and cls not in wanted:
+                    continue
+                for field, offset in sorted(layout[cls].items(), key=lambda kv: kv[1]):
+                    handle.write("%s.%s=%d\n" % (cls, field, offset))
+                    rows += 1
+        print("measured-all %d fields -> %s" % (rows, args.out))
+        return 0
+
     fields = parse_template(args.template)
 
     if args.cmd == "list":
