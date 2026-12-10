@@ -599,6 +599,30 @@ print('   patched reapi sources for ARM64')
 " "$REAPI"
 touch "$REAPI_PATCHED"
 fi
+# Xash3D 64-bit: MAKE_STRING may return a negative string_t offset (string pool
+# mmap'd near the game dll, engine strings below it). ReAPI's STRING macro casts
+# the offset to unsigned int, turning a small negative offset into a wild
+# pointer (crash in KeyValue on the worldspawn mapname). Use signed offsets,
+# like ReGameDLL does under XASH_64BIT. Idempotent: runs on every build.
+python3 -c "
+import os, sys
+reapi = sys.argv[1]
+p = os.path.join(reapi, 'include', 'cssdk', 'dlls', 'qstring.h')
+d = open(p).read()
+orig = d
+d = d.replace(
+    '#define STRING(offset)   ((const char *)(gpGlobals->pStringBase + (unsigned int)(offset)))',
+    '#define STRING(offset)   ((const char *)(gpGlobals->pStringBase + (int)(offset)))')
+d = d.replace(
+    '#define MAKE_STRING(str) ((unsigned int)(str) - (unsigned int)(STRING(0)))',
+    '#define MAKE_STRING(str) ((int)((const char *)(str) - STRING(0)))')
+d = d.replace('using qstring_t = unsigned int;', 'using qstring_t = int;')
+if d == orig and '(int)(offset)' not in d:
+    sys.exit('ERROR: qstring.h STRING macro not found in ' + p)
+if d != orig:
+    open(p, 'w').write(d)
+    print('   patched qstring.h STRING/MAKE_STRING for signed Xash64 offsets')
+" "$REAPI"
 REAPI_BASEFLAGS="-std=c++14 -O2 -fPIC -fpermissive -w \
   -D_LINUX -DLINUX -DNDEBUG -D_GLIBCXX_USE_CXX11_ABI=0 \
   -DHAVE_STRONG_TYPEDEF -D_stricmp=strcasecmp -D_strnicmp=strncasecmp \
