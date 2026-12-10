@@ -623,7 +623,11 @@ if d != orig:
     open(p, 'w').write(d)
     print('   patched qstring.h STRING/MAKE_STRING for signed Xash64 offsets')
 " "$REAPI"
+# PAWN_CELL_SIZE must match the ABI cell size: ReAPI's bundled
+# amxxmodule.h defaults to 32-bit cells, which misreads every native's
+# params on the 64-bit runtime (RegisterHookChain always saw func id 0).
 REAPI_BASEFLAGS="-std=c++14 -O2 -fPIC -fpermissive -w \
+  -DPAWN_CELL_SIZE=$CELL \
   -D_LINUX -DLINUX -DNDEBUG -D_GLIBCXX_USE_CXX11_ABI=0 \
   -DHAVE_STRONG_TYPEDEF -D_stricmp=strcasecmp -D_strnicmp=strncasecmp \
   -D_vsnprintf=vsnprintf -D_snprintf=snprintf \
