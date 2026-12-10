@@ -724,6 +724,38 @@ if d != orig:
     open(p, 'w').write(d)
     print('   patched natives_common.cpp GetSequenceInfo by-ref writes for PAWN_CELL_SIZE=64')
 " "$REAPI"
+# natives_misc.cpp: clamp(cell, int, int) deduces conflicting types at
+# PAWN_CELL_SIZE=64, and InitializePlayerCounts takes int& while the Pawn
+# by-ref args are cell&. Pin clamp to cell; round-trip the counts through
+# int locals (write-back preserves any in-place modification).
+python3 -c "
+import os, sys
+reapi = sys.argv[1]
+p = os.path.join(reapi, 'src', 'natives', 'natives_misc.cpp')
+d = open(p).read()
+orig = d
+old1 = 'startIndex = clamp(startIndex, AMX_NULLENT, gpGlobals->maxEntities - 1);'
+new1 = 'startIndex = clamp<cell>(startIndex, (cell)AMX_NULLENT, (cell)(gpGlobals->maxEntities - 1));'
+if old1 in d:
+    d = d.replace(old1, new1)
+old2 = 'CSGameRules()->InitializePlayerCounts(numAliveTerrorist, numAliveCT, numDeadTerrorist, numDeadCT);'
+new2 = 'int numAliveTerroristI = (int)numAliveTerrorist;' + chr(10) + \\
+    '\tint numAliveCTI = (int)numAliveCT;' + chr(10) + \\
+    '\tint numDeadTerroristI = (int)numDeadTerrorist;' + chr(10) + \\
+    '\tint numDeadCTI = (int)numDeadCT;' + chr(10) + chr(10) + \\
+    '\tCSGameRules()->InitializePlayerCounts(numAliveTerroristI, numAliveCTI, numDeadTerroristI, numDeadCTI);' + chr(10) + chr(10) + \\
+    '\tnumAliveTerrorist = numAliveTerroristI;' + chr(10) + \\
+    '\tnumAliveCT = numAliveCTI;' + chr(10) + \\
+    '\tnumDeadTerrorist = numDeadTerroristI;' + chr(10) + \\
+    '\tnumDeadCT = numDeadCTI;'
+if old2 in d:
+    d = d.replace(old2, new2)
+if d == orig and 'clamp<cell>' not in d:
+    sys.exit('ERROR: natives_misc.cpp clamp/InitializePlayerCounts lines not found in ' + p)
+if d != orig:
+    open(p, 'w').write(d)
+    print('   patched natives_misc.cpp clamp<cell> and InitializePlayerCounts int round-trip for PAWN_CELL_SIZE=64')
+" "$REAPI"
 # PAWN_CELL_SIZE must match the ABI cell size: ReAPI's bundled
 # amxxmodule.h defaults to 32-bit cells, which misreads every native's
 # params on the 64-bit runtime (RegisterHookChain always saw func id 0).
