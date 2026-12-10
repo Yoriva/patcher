@@ -756,6 +756,32 @@ if d != orig:
     open(p, 'w').write(d)
     print('   patched natives_misc.cpp clamp<cell> and InitializePlayerCounts int round-trip for PAWN_CELL_SIZE=64')
 " "$REAPI"
+# mod_regamedll_api.cpp: RegamedllApi_Init dlopens GINFO_DLL_FULLPATH. On
+# Android the running gamedll was loaded by metadroid from the client app
+# native dir while the reported path points into the game dir (whose copy
+# cannot be dlopen-ed), so init silently fails and every ReGameDLL native
+# and hook reports unavailable. Fall back to the already-loaded module
+# found by basename via dl_iterate_phdr, reopened by its real path.
+python3 -c "
+import os, sys
+reapi = sys.argv[1]
+p = os.path.join(reapi, 'src', 'mods', 'mod_regamedll_api.cpp')
+d = open(p).read()
+orig = d
+old_head = 'bool RegamedllApi_Init()\n{\n'
+new_head = '#include <link.h>\n\nstruct FindLoadedModuleCtx\n{\n\tconst char *basename;\n\tconst char *found;\n};\n\nstatic int FindLoadedModuleCallback(struct dl_phdr_info *info, size_t, void *data)\n{\n\tauto *ctx = static_cast<FindLoadedModuleCtx *>(data);\n\tconst char *name = info->dlpi_name;\n\tif (!name || !*name)\n\t\treturn 0;\n\n\tconst char *base = strrchr(name, \'/\');\n\tbase = base ? base + 1 : name;\n\n\tif (!strcmp(base, ctx->basename))\n\t{\n\t\tctx->found = name;\n\t\treturn 1;\n\t}\n\n\treturn 0;\n}\n\nbool RegamedllApi_Init()\n{\n'
+if old_head in d and 'FindLoadedModuleCtx' not in d:
+    d = d.replace(old_head, new_head)
+old_block = '\tCSysModule *gameModule = Sys_GetModuleHandle(szGameDLLModule);\n\tif (!gameModule)\n\t\treturn false;\n'
+new_block = '\tCSysModule *gameModule = Sys_GetModuleHandle(szGameDLLModule);\n\tif (!gameModule)\n\t{\n\t\tconst char *bname = strrchr(szGameDLLModule, \'/\');\n\t\tbname = bname ? bname + 1 : szGameDLLModule;\n\n\t\tFindLoadedModuleCtx ctx = { bname, nullptr };\n\t\tdl_iterate_phdr(FindLoadedModuleCallback, &ctx);\n\n\t\tif (ctx.found)\n\t\t\tgameModule = Sys_GetModuleHandle(const_cast<char *>(ctx.found));\n\t}\n\n\tif (!gameModule)\n\t\treturn false;\n'
+if old_block in d:
+    d = d.replace(old_block, new_block)
+if d == orig and 'FindLoadedModuleCtx' not in d:
+    sys.exit('ERROR: mod_regamedll_api.cpp RegamedllApi_Init not found in ' + p)
+if d != orig:
+    open(p, 'w').write(d)
+    print('   patched mod_regamedll_api.cpp loaded-module fallback for Android gamedll path')
+" "$REAPI"
 # PAWN_CELL_SIZE must match the ABI cell size: ReAPI's bundled
 # amxxmodule.h defaults to 32-bit cells, which misreads every native's
 # params on the 64-bit runtime (RegisterHookChain always saw func id 0).
