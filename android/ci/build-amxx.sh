@@ -76,6 +76,10 @@ if want_amxx; then
     AMXX_REF=nexora-cell64
   fi
   echo "== amxmodx: $AMXX_REF =="
+  # Previous ABI invocation left in-place patches in the submodule;
+  # discard them so the branch switch below cannot fail on dirty files
+  # (all patches are re-applied idempotently by this script).
+  git -C "$REPO_ROOT/3rdparty/amxmodx" reset --hard -q || true
   git -C "$REPO_ROOT/3rdparty/amxmodx" fetch -q --depth 1 origin \
     "+refs/heads/$AMXX_REF:refs/remotes/origin/$AMXX_REF"
   git -C "$REPO_ROOT/3rdparty/amxmodx" checkout -q -B "$AMXX_REF" "refs/remotes/origin/$AMXX_REF"
