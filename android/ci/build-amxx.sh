@@ -445,16 +445,26 @@ build_module() {
 P="$AMXX/public"
 SDK="$AMXX/public/sdk"
 
-# Fakemeta/Hamsandwich pdata natives take 32-bit-layout offsets from
-# plugins (int/float in int units, others in raw bytes). On this 64-bit
-# gamedll raw offsets land on wrong CBasePlayer fields (ZP infection
-# writes corrupt m_pTank.m_edict and crash libcs in PostThink).
-# Translate player pdata offsets through measured 32/64-bit field
-# boundaries (libcs DWARF via gamedata-offsets.py measure-all).
+# Fakemeta/Hamsandwich pdata natives take 32-bit-layout player offsets
+# from plugins (int/float in int units, others in raw bytes). The
+# nexora-cell64 branch already ships an exact-match translation table,
+# but offsets inside a field (array elements, packed members) pass
+# through untranslated and corrupt neighbouring fields on this
+# gamedll (ZP infection). Replace it with a measured containment
+# translation (32-bit only builds need no translation). 64-bit only.
+if [ "$CELL" = "64" ]; then
 python3 -c "
 import os, sys
 amxx = sys.argv[1]
 HELPER = '''
+#if defined(__linux__) && defined(__aarch64__)
+// 32-bit -> 64-bit CBasePlayer pdata offset translation by field
+// containment (measured from libcs DWARF, pdata-layout.*.txt via
+// gamedata-offsets.py measure-all). Plugins written for 32-bit CS pass
+// pdata offsets in the 32-bit layout (cell natives: int units; byte
+// natives: raw bytes); raw offsets on this 64-bit gamedll land on wrong
+// fields (ZP writes corrupt CBasePlayer::m_pTank). Player entities
+// only; everything else passes through untouched.
 // 32-bit -> 64-bit CBasePlayer pdata offset boundaries, measured from
 // libcs DWARF (pdata-layout.arm32/arm64.txt via gamedata-offsets.py
 // measure-all, classes flattened along the inheritance chain).
@@ -519,10 +529,11 @@ static const short kPdata64[] = {
 	2656, 2660, 2664, 2668, 2700, 2704, 2708,
 };
 
-static int TranslatePdataOffset(int index, int byte32)
+static int TranslatePdataOffset(int index, int iOffset, bool bCell)
 {
+	int byte32 = bCell ? iOffset * 4 : iOffset;
 	if (byte32 < 0 || index <= 0 || index > gpGlobals->maxClients)
-		return byte32;
+		return iOffset;
 
 	int lo = 0, hi = (int)(sizeof(kPdata32) / sizeof(kPdata32[0])) - 1, idx = -1;
 	while (lo <= hi)
@@ -539,49 +550,43 @@ static int TranslatePdataOffset(int index, int byte32)
 		}
 	}
 	if (idx < 0)
-		return byte32;
+		return iOffset;
 
-	int result = (int)kPdata64[idx] + (byte32 - (int)kPdata32[idx]);
-	if (result < 0 || result > 8192)
-		return byte32;
-	return result;
+	int byte64 = (int)kPdata64[idx] + (byte32 - (int)kPdata32[idx]);
+	if (byte64 < 0 || byte64 > 8192)
+		return iOffset;
+	return bCell ? byte64 / 4 : byte64;
 }
+#endif
 '''
 
-def patch(path, anchor, pairs):
+import re
+
+def patch(path):
     d = open(path).read()
     orig = d
-    if 'TranslatePdataOffset' in d:
+    if 'kPdata32' in d:
         return
-    if anchor in d:
-        d = d.replace(anchor, HELPER + anchor, 1)
-    for old, new in pairs:
-        if old in d:
-            d = d.replace(old, new)
-    if d == orig and 'TranslatePdataOffset' not in d:
-        sys.exit('ERROR: pdata patch anchor not found in ' + path)
+    start_marker = '#if defined(__linux__) && defined(__aarch64__)'
+    s = d.find(start_marker)
+    if s < 0:
+        print('   no aarch64 pdata helper in ' + path + ', skipping')
+        return
+    m = re.search(r'\n#endif\n\s*static cell AMX_NATIVE_CALL', d[s:])
+    if not m:
+        sys.exit('ERROR: pdata helper span end not found in ' + path)
+    e = s + m.start() + len('\n#endif')
+    d = d[:s] + HELPER.rstrip('\n') + d[e:]
+    d = d.replace('TranslatePdataOffset(iOffset,', 'TranslatePdataOffset(index, iOffset,')
+    d = d.replace('TranslatePdataOffset(offset,', 'TranslatePdataOffset(index, offset,')
     if d != orig:
         open(path, 'w').write(d)
-        print('   patched %s pdata offset translation' % os.path.basename(os.path.dirname(path)))
+        print('   patched %s pdata containment translation' % os.path.basename(os.path.dirname(path)))
 
-patch(os.path.join(amxx, 'modules', 'fakemeta', 'pdata.cpp'),
-      'static cell AMX_NATIVE_CALL set_pdata_int',
-      [(', iOffset * 4)', ', TranslatePdataOffset(index, iOffset * 4))'),
-       (', iOffset * 4,', ', TranslatePdataOffset(index, iOffset * 4),'),
-       ('get_pdata<int>(TypeConversion.id_to_edict(index), offset + 4)',
-        'get_pdata<int>(TypeConversion.id_to_edict(index), TranslatePdataOffset(index, offset) + (int)sizeof(void *))'),
-       ('set_pdata<int>(TypeConversion.id_to_edict(index), offset +  4, pEntity->serialnumber)',
-        'set_pdata<int>(TypeConversion.id_to_edict(index), TranslatePdataOffset(index, offset) + (int)sizeof(void *), pEntity->serialnumber)'),
-       ('(pEdict, iOffset)', '(pEdict, TranslatePdataOffset(index, iOffset))'),
-       ('(pEdict, iOffset, szData)', '(pEdict, TranslatePdataOffset(index, iOffset), szData)'),
-       ('(TypeConversion.id_to_edict(index), iOffset)', '(TypeConversion.id_to_edict(index), TranslatePdataOffset(index, iOffset))'),
-       ('(TypeConversion.id_to_edict(index), offset)', '(TypeConversion.id_to_edict(index), TranslatePdataOffset(index, offset))'),
-       ('(TypeConversion.id_to_edict(index), offset,', '(TypeConversion.id_to_edict(index), TranslatePdataOffset(index, offset),')])
-
-patch(os.path.join(amxx, 'modules', 'hamsandwich', 'pdata.cpp'),
-      'static cell AMX_NATIVE_CALL get_pdata_cbase_safe',
-      [('iOffset * 4', 'TranslatePdataOffset(index, iOffset * 4)')])
+patch(os.path.join(amxx, 'modules', 'fakemeta', 'pdata.cpp'))
+patch(os.path.join(amxx, 'modules', 'hamsandwich', 'pdata.cpp'))
 " "$AMXX"
+fi
 
 build_module engine engine "" "" \
   "$SDK/amxxmodule.cpp" "amxxapi.cpp" "engine.cpp" "entity.cpp" "globals.cpp" \
