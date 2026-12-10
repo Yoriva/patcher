@@ -137,22 +137,35 @@ class AddonsManager(
         _installed.value = isInstalledOnDisk()
     }
 
-    fun autoInstallAddons() {
-        scope.launch(Dispatchers.IO) {
-            val gameDir = File(_installPath.value)
-            if (!GameStorage.isDirectory(app, gameDir, gameDir) && !GameStorage.hasTree(app)) return@launch
-            if (GameStorage.exists(app, gameDir, File(gameDir, "addons/amxmodx/configs/amxx.cfg"), false) &&
-                GameStorage.exists(app, gameDir, File(gameDir, "addons/metamod/config.ini"), false)
-            ) {
-                _installed.value = true
-                runCatching { applyGamedataAbiPolicy(gameDir, abiProvider()) }
-                return@launch
-            }
-            if (!StorageAccess.hasLegacyWriteAccess(app) && !GameStorage.hasTree(app)) {
-                return@launch
-            }
-            fetchAndInstallAddonsNow(reportJob = false)
+    /**
+     * Makes sure the game folder carries the current addons bundle before
+     * anything reads includes/configs from it (startup, compile). The
+     * cached bundle zip is compared against the published asset; if a newer
+     * bundle was published since (e.g. new ReAPI includes), it is downloaded
+     * and extracted over the game folder. Previously this only ran after a
+     * successful patch, so compiling right after an app update kept using
+     * the stale includes already sitting in the game folder.
+     */
+    suspend fun ensureAddonsFreshNow(): Boolean {
+        val gameDir = File(_installPath.value)
+        if (!GameStorage.isDirectory(app, gameDir, gameDir) && !GameStorage.hasTree(app)) return false
+        if (!StorageAccess.hasLegacyWriteAccess(app) && !GameStorage.hasTree(app)) return false
+        val zip = File(bundleProvider.cacheDir(), "amxx-addons.zip")
+        val remote = ReleaseRepository.probe(
+            ReleaseRepository.assetUrl(repo, PatcherViewModel.ASSETS_TAG, "amxx-addons.zip"),
+        )
+        val installed = GameStorage.exists(app, gameDir, File(gameDir, "addons/amxmodx/configs/amxx.cfg"), false) &&
+            GameStorage.exists(app, gameDir, File(gameDir, "addons/metamod/config.ini"), false)
+        if (installed && ReleaseRepository.isRemoteMatch(zip, remote)) {
+            _installed.value = true
+            runCatching { applyGamedataAbiPolicy(gameDir, abiProvider()) }
+            return true
         }
+        return fetchAndInstallAddonsNow(reportJob = false)
+    }
+
+    fun autoInstallAddons() {
+        scope.launch(Dispatchers.IO) { ensureAddonsFreshNow() }
     }
 
 }

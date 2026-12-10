@@ -402,8 +402,27 @@ class PatcherViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun startScriptWatcher() = compilerManager.startScriptWatcher()
     fun stopScriptWatcher() = compilerManager.stopScriptWatcher()
-    fun compile(source: SmaSource) = compilerManager.compile(source)
-    fun compileAll(sources: List<SmaSource>) = compilerManager.compileAll(sources)
+    private suspend fun ensureAddonsFreshBeforeCompile() {
+        try {
+            addonsManager.ensureAddonsFreshNow()
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+        }
+    }
+
+    fun compile(source: SmaSource) {
+        viewModelScope.launch(Dispatchers.IO) {
+            ensureAddonsFreshBeforeCompile()
+            compilerManager.compile(source)
+        }
+    }
+
+    fun compileAll(sources: List<SmaSource>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            ensureAddonsFreshBeforeCompile()
+            compilerManager.compileAll(sources)
+        }
+    }
     fun addPluginSource(uri: android.net.Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             val root = compilerManager.scriptRoot.value
@@ -445,6 +464,7 @@ class PatcherViewModel(app: Application) : AndroidViewModel(app) {
             compilerManager.autoFindAmxxFolder(true)
             compilerManager.refreshScripts()
             val includeDir = File(File(root), "include").isDirectory()
+            ensureAddonsFreshBeforeCompile()
             compilerManager.compile(SmaSource(dest.absolutePath, name, includeDir))
         }
     }
