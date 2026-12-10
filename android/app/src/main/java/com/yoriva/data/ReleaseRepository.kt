@@ -34,6 +34,15 @@ object ReleaseRepository {
         .readTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
+    // Short-timeout client for freshness probes on the compile path: a slow
+    // or dead network must never stall a compile for tens of seconds. A
+    // failed/timed-out probe simply trusts the cached bundle.
+    private val freshClient = OkHttpClient.Builder()
+        .cache(null)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(4, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
     suspend fun latestReleaseTag(repo: String): String? {
         return try {
             val req = Request.Builder()
@@ -233,7 +242,12 @@ object ReleaseRepository {
         val lastModifiedMillis: Long,
         val etag: String,
     )
-    suspend fun probe(url: String): RemoteInfo? {
+    suspend fun probe(url: String): RemoteInfo? = probeWith(url, webClient)
+
+    /** Like [probe] but capped at a few seconds (freshClient timeouts); null on timeout/failure. */
+    suspend fun probeFresh(url: String): RemoteInfo? = probeWith(url, freshClient)
+
+    private suspend fun probeWith(url: String, httpClient: OkHttpClient): RemoteInfo? {
         return try {
             val req = Request.Builder()
                 .url(url)
@@ -243,7 +257,7 @@ object ReleaseRepository {
                 .header("User-Agent", "cs16-amxx-patcher")
                 .head()
                 .build()
-            webClient.newCall(req).execute().use { resp ->
+            httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     null
                 } else {

@@ -1,6 +1,7 @@
 package com.yoriva.patcher
 
 import android.app.Application
+import android.os.SystemClock
 import com.yoriva.data.BundleProvider
 import com.yoriva.data.ReleaseRepository
 import com.yoriva.jobs.JobProgress
@@ -35,6 +36,11 @@ class AddonsManager(
 
     private val _installed = MutableStateFlow(isInstalledOnDisk())
     val addonsInstalled: StateFlow<Boolean> = _installed.asStateFlow()
+
+    // Freshness probes hit the network; compiles happen in bursts, so a
+    // successful check is reused for a short window instead of probing
+    // (and re-running gamedata policy) before every single compile.
+    @Volatile private var lastFreshCheckElapsedMs = -1L
     private fun isInstalledOnDisk(): Boolean {
         val gameDir = File(gameDirFor(defaultGameId))
         return GameStorage.exists(app, gameDir, File(gameDir, "addons/amxmodx/configs/amxx.cfg"), false) ||
@@ -121,6 +127,7 @@ class AddonsManager(
                 },
             )
             _installed.value = true
+            lastFreshCheckElapsedMs = SystemClock.elapsedRealtime()
             true
         } catch (c: CancellationException) {
             _addons.value = AddonsState.None
@@ -161,13 +168,24 @@ class AddonsManager(
         if (!GameStorage.isDirectory(app, gameDir, gameDir) && !GameStorage.hasTree(app)) return false
         if (!StorageAccess.hasLegacyWriteAccess(app) && !GameStorage.hasTree(app)) return false
         val zip = File(bundleProvider.cacheDir(), "amxx-addons.zip")
-        val remote = ReleaseRepository.probe(
+        // Bursts of compiles reuse the last successful freshness check
+        // instead of probing the network (and re-applying gamedata policy)
+        // before every single one.
+        val lastCheck = lastFreshCheckElapsedMs
+        if (lastCheck >= 0 &&
+            SystemClock.elapsedRealtime() - lastCheck < FRESH_CHECK_TTL_MS &&
+            _installed.value && zip.isFile
+        ) {
+            return true
+        }
+        val remote = ReleaseRepository.probeFresh(
             ReleaseRepository.assetUrl(repo, PatcherViewModel.ASSETS_TAG, "amxx-addons.zip"),
         )
         val installed = GameStorage.exists(app, gameDir, File(gameDir, "addons/amxmodx/configs/amxx.cfg"), false) &&
             GameStorage.exists(app, gameDir, File(gameDir, "addons/metamod/config.ini"), false)
         if (installed && ReleaseRepository.isRemoteMatch(zip, remote)) {
             _installed.value = true
+            lastFreshCheckElapsedMs = SystemClock.elapsedRealtime()
             runCatching { applyGamedataAbiPolicy(gameDir, abiProvider()) }
             return true
         }
@@ -178,4 +196,7 @@ class AddonsManager(
         scope.launch(Dispatchers.IO) { ensureAddonsFreshNow() }
     }
 
+    private companion object {
+        const val FRESH_CHECK_TTL_MS = 60_000L
+    }
 }

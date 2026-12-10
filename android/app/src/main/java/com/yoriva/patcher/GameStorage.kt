@@ -80,6 +80,104 @@ object GameStorage {
         return childNames(context.contentResolver, tree(context)?.uri, doc)
     }
 
+    data class Entry(
+        val name: String,
+        val uri: Uri,
+        val isDirectory: Boolean,
+        val size: Long,
+        val lastModified: Long,
+        /** Path relative to the walked root, '/' separated (== name for direct children). */
+        val relPath: String = name,
+    )
+
+    /**
+     * One listing query per directory returning everything a recursive copy
+     * or fingerprint needs (including each child's document Uri, so callers
+     * can open streams without re-walking the tree per file).
+     */
+    fun listEntries(context: Context, gameDir: File, target: File): List<Entry> {
+        if (target.isDirectory) {
+            return target.listFiles().orEmpty().map { f ->
+                Entry(f.name, Uri.fromFile(f), f.isDirectory, f.length(), f.lastModified())
+            }
+        }
+        val tree = tree(context) ?: return emptyList()
+        val doc = document(context, gameDir, target) ?: return emptyList()
+        return childEntries(context.contentResolver, tree, doc)
+    }
+
+    private fun childEntries(resolver: ContentResolver, tree: Tree, parentDoc: Uri): List<Entry> {
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(
+            tree.uri, DocumentsContract.getDocumentId(parentDoc),
+        )
+        return resolver.query(
+            children,
+            arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+            ),
+            null, null, null,
+        )?.use { c ->
+            val idCol = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameCol = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeCol = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            val sizeCol = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE)
+            val modCol = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+            buildList {
+                while (c.moveToNext()) {
+                    add(
+                        Entry(
+                            name = c.getString(nameCol).orEmpty(),
+                            uri = DocumentsContract.buildDocumentUriUsingTree(tree.uri, c.getString(idCol)),
+                            isDirectory = c.getString(mimeCol) == DocumentsContract.Document.MIME_TYPE_DIR,
+                            size = c.getLong(sizeCol),
+                            lastModified = c.getLong(modCol),
+                        ),
+                    )
+                }
+            }
+        }.orEmpty()
+    }
+
+    /**
+     * Recursive listing of [target]'s subtree (directories and files, each
+     * with a root-relative [Entry.relPath]). Unlike repeated [listEntries]
+     * calls this resolves the target document only once and then spends a
+     * single listing query per directory, carrying child document Uris
+     * down the walk instead of re-walking the path for every folder.
+     */
+    fun walkEntries(context: Context, gameDir: File, target: File): List<Entry> {
+        if (target.isDirectory) {
+            val out = mutableListOf<Entry>()
+            fun walk(dir: File, rel: String) {
+                for (f in dir.listFiles().orEmpty()) {
+                    val childRel = if (rel.isEmpty()) f.name else "$rel/${f.name}"
+                    out += Entry(f.name, Uri.fromFile(f), f.isDirectory, f.length(), f.lastModified(), childRel)
+                    if (f.isDirectory) walk(f, childRel)
+                }
+            }
+            walk(target, "")
+            return out
+        }
+        val tree = tree(context) ?: return emptyList()
+        val root = document(context, gameDir, target) ?: return emptyList()
+        val resolver = context.contentResolver
+        val out = mutableListOf<Entry>()
+        fun walk(doc: Uri, rel: String) {
+            for (e in childEntries(resolver, tree, doc)) {
+                val childRel = if (rel.isEmpty()) e.name else "$rel/${e.name}"
+                val child = e.copy(relPath = childRel)
+                out += child
+                if (child.isDirectory) walk(child.uri, childRel)
+            }
+        }
+        walk(root, "")
+        return out
+    }
+
     fun delete(context: Context, gameDir: File, target: File): Boolean {
         if (target.exists() && target.delete()) return true
         val doc = document(context, gameDir, target) ?: return false
