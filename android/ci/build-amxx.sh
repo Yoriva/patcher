@@ -445,6 +445,144 @@ build_module() {
 P="$AMXX/public"
 SDK="$AMXX/public/sdk"
 
+# Fakemeta/Hamsandwich pdata natives take 32-bit-layout offsets from
+# plugins (int/float in int units, others in raw bytes). On this 64-bit
+# gamedll raw offsets land on wrong CBasePlayer fields (ZP infection
+# writes corrupt m_pTank.m_edict and crash libcs in PostThink).
+# Translate player pdata offsets through measured 32/64-bit field
+# boundaries (libcs DWARF via gamedata-offsets.py measure-all).
+python3 -c "
+import os, sys
+amxx = sys.argv[1]
+HELPER = '''
+// 32-bit -> 64-bit CBasePlayer pdata offset boundaries, measured from
+// libcs DWARF (pdata-layout.arm32/arm64.txt via gamedata-offsets.py
+// measure-all, classes flattened along the inheritance chain).
+// kPdata64[i] is the arm64 byte offset of the field starting at
+// kPdata32[i] in the 32-bit layout. Regenerate when libcs layout changes.
+static const short kPdata32[] = {
+	0, 4, 8, 12, 16, 24, 32, 40, 48, 52,
+	56, 60, 64, 68, 72, 76, 80, 84, 88, 92,
+	96, 100, 104, 108, 112, 116, 120, 124, 128, 132,
+	136, 140, 144, 148, 152, 156, 160, 164, 168, 172,
+	176, 180, 184, 188, 192, 196, 200, 204, 208, 220,
+	232, 244, 256, 260, 264, 272, 280, 292, 304, 308,
+	312, 316, 320, 324, 328, 336, 340, 344, 348, 352,
+	356, 364, 372, 376, 380, 392, 404, 408, 412, 420,
+	424, 428, 432, 436, 440, 444, 448, 452, 456, 460,
+	464, 468, 472, 476, 480, 484, 488, 492, 496, 500,
+	501, 504, 508, 512, 516, 520, 521, 524, 528, 532,
+	536, 537, 540, 780, 784, 788, 792, 793, 794, 795,
+	796, 808, 812, 836, 840, 844, 848, 852, 856, 857,
+	860, 864, 876, 880, 884, 888, 892, 896, 900, 904,
+	908, 909, 910, 912, 916, 917, 949, 952, 956, 964,
+	968, 972, 976, 980, 984, 988, 992, 996, 1000, 1004,
+	1008, 1012, 1016, 1020, 1024, 1028, 1044, 1048, 1052, 1056,
+	1060, 1064, 1068, 1072, 1076, 1080, 1096, 1100, 1228, 1356,
+	1360, 1364, 1368, 1372, 1376, 1380, 1397, 1400, 1404, 1408,
+	1412, 1416, 1420, 1424, 1428, 1436, 1440, 1444, 1448, 1452,
+	1456, 1460, 1464, 1468, 1472, 1476, 1480, 1484, 1488, 1512,
+	1516, 1520, 1524, 1652, 1780, 1792, 1796, 1800, 1816, 1820,
+	1824, 1952, 1956, 1960, 1964, 1968, 1984, 1988, 2020, 2024,
+	2028, 2032, 2044, 2048, 2052, 2056, 2060, 2061, 2062, 2063,
+	2064, 2068, 2072, 2076, 2080, 2084, 2088, 2092, 2096, 2100,
+	2356, 2360, 2400, 2404, 2408, 2440, 2444, 2448, 2449, 2452,
+	2456, 2460, 2464, 2468, 2500, 2504, 2508,
+};
+static const short kPdata64[] = {
+	0, 8, 16, 24, 32, 48, 64, 80, 96, 104,
+	108, 112, 116, 120, 124, 128, 132, 136, 140, 144,
+	148, 152, 156, 160, 164, 168, 172, 176, 180, 184,
+	188, 192, 196, 200, 204, 208, 212, 216, 220, 224,
+	228, 232, 236, 240, 244, 248, 252, 256, 260, 272,
+	284, 296, 308, 312, 320, 336, 352, 364, 376, 380,
+	384, 388, 392, 396, 400, 408, 412, 416, 420, 424,
+	432, 448, 464, 468, 472, 484, 496, 500, 504, 520,
+	524, 528, 532, 536, 540, 544, 548, 552, 556, 560,
+	564, 568, 572, 576, 580, 584, 588, 592, 596, 600,
+	601, 604, 608, 616, 620, 624, 625, 628, 632, 636,
+	640, 641, 644, 884, 888, 892, 896, 897, 898, 899,
+	900, 912, 920, 960, 964, 968, 976, 984, 988, 989,
+	992, 996, 1008, 1012, 1016, 1020, 1024, 1028, 1032, 1036,
+	1040, 1041, 1042, 1044, 1048, 1049, 1081, 1084, 1088, 1096,
+	1104, 1108, 1112, 1116, 1120, 1124, 1128, 1132, 1136, 1140,
+	1144, 1152, 1160, 1164, 1168, 1172, 1188, 1192, 1196, 1200,
+	1204, 1208, 1212, 1216, 1220, 1224, 1240, 1244, 1372, 1500,
+	1504, 1508, 1512, 1516, 1520, 1524, 1541, 1544, 1548, 1552,
+	1556, 1560, 1564, 1568, 1576, 1592, 1596, 1600, 1604, 1608,
+	1612, 1616, 1620, 1624, 1628, 1632, 1636, 1640, 1648, 1696,
+	1704, 1712, 1720, 1848, 1976, 1988, 1992, 1996, 2012, 2016,
+	2020, 2148, 2152, 2156, 2160, 2164, 2180, 2184, 2216, 2220,
+	2224, 2228, 2240, 2244, 2248, 2252, 2256, 2257, 2258, 2259,
+	2260, 2264, 2268, 2272, 2276, 2280, 2284, 2288, 2292, 2296,
+	2552, 2560, 2600, 2604, 2608, 2640, 2644, 2648, 2649, 2652,
+	2656, 2660, 2664, 2668, 2700, 2704, 2708,
+};
+
+static int TranslatePdataOffset(int index, int byte32)
+{
+	if (byte32 < 0 || index <= 0 || index > gpGlobals->maxClients)
+		return byte32;
+
+	int lo = 0, hi = (int)(sizeof(kPdata32) / sizeof(kPdata32[0])) - 1, idx = -1;
+	while (lo <= hi)
+	{
+		int mid = (lo + hi) / 2;
+		if (kPdata32[mid] <= byte32)
+		{
+			idx = mid;
+			lo = mid + 1;
+		}
+		else
+		{
+			hi = mid - 1;
+		}
+	}
+	if (idx < 0)
+		return byte32;
+
+	int result = (int)kPdata64[idx] + (byte32 - (int)kPdata32[idx]);
+	if (result < 0 || result > 8192)
+		return byte32;
+	return result;
+}
+'''
+
+def patch(path, anchor, pairs):
+    d = open(path).read()
+    orig = d
+    if 'TranslatePdataOffset' in d:
+        return
+    if anchor in d:
+        d = d.replace(anchor, HELPER + anchor, 1)
+    for old, new in pairs:
+        if old in d:
+            d = d.replace(old, new)
+    if d == orig and 'TranslatePdataOffset' not in d:
+        sys.exit('ERROR: pdata patch anchor not found in ' + path)
+    if d != orig:
+        open(path, 'w').write(d)
+        print('   patched %s pdata offset translation' % os.path.basename(os.path.dirname(path)))
+
+patch(os.path.join(amxx, 'modules', 'fakemeta', 'pdata.cpp'),
+      'static cell AMX_NATIVE_CALL set_pdata_int',
+      [(', iOffset * 4)', ', TranslatePdataOffset(index, iOffset * 4))'),
+       (', iOffset * 4,', ', TranslatePdataOffset(index, iOffset * 4),'),
+       ('get_pdata<int>(TypeConversion.id_to_edict(index), offset + 4)',
+        'get_pdata<int>(TypeConversion.id_to_edict(index), TranslatePdataOffset(index, offset) + (int)sizeof(void *))'),
+       ('set_pdata<int>(TypeConversion.id_to_edict(index), offset +  4, pEntity->serialnumber)',
+        'set_pdata<int>(TypeConversion.id_to_edict(index), TranslatePdataOffset(index, offset) + (int)sizeof(void *), pEntity->serialnumber)'),
+       ('(pEdict, iOffset)', '(pEdict, TranslatePdataOffset(index, iOffset))'),
+       ('(pEdict, iOffset, szData)', '(pEdict, TranslatePdataOffset(index, iOffset), szData)'),
+       ('(TypeConversion.id_to_edict(index), iOffset)', '(TypeConversion.id_to_edict(index), TranslatePdataOffset(index, iOffset))'),
+       ('(TypeConversion.id_to_edict(index), offset)', '(TypeConversion.id_to_edict(index), TranslatePdataOffset(index, offset))'),
+       ('(TypeConversion.id_to_edict(index), offset,', '(TypeConversion.id_to_edict(index), TranslatePdataOffset(index, offset),')])
+
+patch(os.path.join(amxx, 'modules', 'hamsandwich', 'pdata.cpp'),
+      'static cell AMX_NATIVE_CALL get_pdata_cbase_safe',
+      [('iOffset * 4', 'TranslatePdataOffset(index, iOffset * 4)')])
+" "$AMXX"
+
 build_module engine engine "" "" \
   "$SDK/amxxmodule.cpp" "amxxapi.cpp" "engine.cpp" "entity.cpp" "globals.cpp" \
   "forwards.cpp" "$P/memtools/MemoryUtils.cpp" "$P/memtools/CDetour/detours.cpp" \
