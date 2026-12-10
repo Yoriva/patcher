@@ -31,7 +31,7 @@ class MusicManager(
         const val TRACK_ASSET = "music/suzuki_smiley_instrumental.mp3"
         const val TRACK_TITLE = "Where Is Smiley? (Instrumental)"
         const val TRACK_ARTIST = "Serani Poji"
-        const val VOLUME = 0.15f
+        const val VOLUME = 0.08f
     }
 
     private val prefs = app.getSharedPreferences("music_prefs", Context.MODE_PRIVATE)

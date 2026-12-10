@@ -438,7 +438,7 @@ fun SettingsScreen(
                                 Text(
                                     text = when {
                                         !musicEnabled -> "Music off"
-                                        musicPlaying -> "Now playing · 15% volume"
+                                        musicPlaying -> "Now playing · 8% volume"
                                         else -> "Paused · only while app is open"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
@@ -485,7 +485,7 @@ fun SettingsScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Plays at 15% volume only while Yoriva is open",
+                                text = "Plays at 8% volume only while Yoriva is open",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
