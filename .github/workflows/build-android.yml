@@ -172,12 +172,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Move the rolling tag to the commit being built so clients
+          # resolving commits/continuous see this build's author/message,
+          # not the commit the tag was first created from.
+          git tag -f continuous
+          git push origin continuous --force
           if ! gh release view continuous >/dev/null 2>&1; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag -f continuous
-            git push origin continuous
-            gh release create continuous \
+            gh release create continuous --target "$(git rev-parse HEAD)" \
               --title "Yoriva Continuous" \
               --prerelease \
               --notes "Yoriva Continuous build"
