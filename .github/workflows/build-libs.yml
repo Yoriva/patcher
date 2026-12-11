@@ -481,8 +481,8 @@ jobs:
             if [ -d "$YAPB_BACKUP" ]; then mkdir -p "$YAPB_DEST/data" && cp -a "$YAPB_BACKUP/." "$YAPB_DEST/data/"; fi
             rm -rf "$YAPB_BACKUP"
             find "$YAPB_DEST" -type d -name bin -prune -exec rm -rf {} +
-            test -f "$YAPB_DEST/conf/yapb.cfg"
-            test -f "$YAPB_DEST/conf/gamedef.cfg"
+            test -f "$YAPB_DEST/conf/yapb.cfg" || { echo "::error::yapb.cfg missing in packaged addons"; exit 1; }
+            test -f "$YAPB_DEST/conf/gamedef.cfg" || { echo "::error::gamedef.cfg missing in packaged addons (vendored yapb too old?)"; exit 1; }
             if find "$YAPB_DEST" -type f -iname '*.dll' | grep -q .; then echo "::error::unexpected DLL bundled in addons/yapb"; exit 1; fi
 
             # Refresh ReAPI scripting includes from the same ReAPI checkout
