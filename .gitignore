@@ -26,4 +26,5 @@ watch.out
 ci-watch.log
 ci-watch.seen
 cs16-client/
+bridge/
 signingkey.jks

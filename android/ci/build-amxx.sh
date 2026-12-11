@@ -51,40 +51,12 @@ echo "== lib selection: ${SELECTION:-all} =="
 
 mkdir -p "$SRC" "$OUT/lib/$ABI" "$OUT/plugins"
 
-fetch() {
-  local name=$1 url=$2 recurse=${3:-}
-  if [ ! -d "$SRC/$name/.git" ]; then
-    echo "== fetching $name =="
-    if [ "$recurse" = yes ]; then
-      git clone -q --depth 1 --recurse-submodules --shallow-submodules "$url" "$SRC/$name"
-    else
-      git clone -q --depth 1 "$url" "$SRC/$name"
-    fi
-    if [ -f "$SRC/$name/.gitmodules" ] && [ "$recurse" != yes ]; then
-      true # extra submodules (eg. hlsdk vgui_support) are not needed
-    fi
-  fi
-}
-
-if want reapi || want modules; then
-  fetch reapi "https://github.com/rehlds/ReAPI.git" yes
-fi
-
-if want_amxx; then
-  AMXX_REF=nexora
-  if [ "$ABI" = "arm64-v8a" ]; then
-    AMXX_REF=nexora-cell64
-  fi
-  echo "== amxmodx: $AMXX_REF =="
-  # Previous ABI invocation left in-place patches in the submodule;
-  # discard them so the branch switch below cannot fail on dirty files
-  # (all patches are re-applied idempotently by this script).
-  git -C "$REPO_ROOT/3rdparty/amxmodx" reset --hard -q || true
-  git -C "$REPO_ROOT/3rdparty/amxmodx" fetch -q --depth 1 origin \
-    "+refs/heads/$AMXX_REF:refs/remotes/origin/$AMXX_REF"
-  git -C "$REPO_ROOT/3rdparty/amxmodx" checkout -q -B "$AMXX_REF" "refs/remotes/origin/$AMXX_REF"
-  git -C "$REPO_ROOT/3rdparty/amxmodx" submodule update --init --recursive --depth 1 2>&1 | tail -2 || true
-fi
+# All dependencies (amxmodx both ABIs, hlsdk, metadroid, yapb, reapi,
+# regamedll, mainui) are vendored as plain trees inside the bridge
+# checkout ($REPO_ROOT/bridge, cloned by CI at the bridge.pin commit).
+# Nothing is fetched or branch-switched here anymore; in-place patches
+# below are re-applied per invocation and the two amxxmodx trees are
+# independent, so ABI builds cannot contaminate each other.
 
 
 HOST=$(uname -s | tr 'A-Z' 'a-z')
@@ -119,10 +91,16 @@ HOSTCC=${HOSTCC:-gcc}
 HOSTCXX=${HOSTCXX:-g++}
 SYSROOT_LIB=$NDK/toolchains/llvm/prebuilt/$HOST-x86_64/sysroot/usr/lib/$SYSROOT_ARCH
 
-AMXX=$REPO_ROOT/3rdparty/amxmodx
-HLSDK=$REPO_ROOT/3rdparty/hlsdk
-YAPB=$REPO_ROOT/3rdparty/yapb
-METAMOD_R=$REPO_ROOT/3rdparty/metadroid
+BRIDGE=$REPO_ROOT/bridge
+if [ "$ABI" = "arm64-v8a" ]; then
+  AMXX=$BRIDGE/3rdparty/amxmodx-cell64
+else
+  AMXX=$BRIDGE/3rdparty/amxmodx
+fi
+HLSDK=$BRIDGE/3rdparty/hlsdk
+YAPB=$BRIDGE/3rdparty/yapb-amxx
+METAMOD_R=$BRIDGE/3rdparty/metadroid
+REAPI_ROOT=$BRIDGE/3rdparty/reapi
 
 SCRIPT_FOLDER="${SCRIPT_FOLDER:-$AMXX/scripting}"
 LOGS_DIR="$SCRIPT_FOLDER/logs"
@@ -657,7 +635,7 @@ fi
 
 if want reapi || want modules; then
 echo "== building reapi module =="
-REAPI="$SRC/reapi/reapi"
+REAPI="$REAPI_ROOT/reapi"
 mkdir -p "$TMP/mod-reapi"
 if [ -f "$REAPI/include/cssdk/engine/osconfig.h" ]; then
   python3 -c "
@@ -686,7 +664,7 @@ else:
 fi
 
 rm -f "$REAPI/version/reapi_version.inc" "$REAPI/version/appversion.h"
-bash "$REAPI/version/appversion.sh" "$SRC/reapi" reapi
+bash "$REAPI/version/appversion.sh" "$REAPI_ROOT" reapi
 REAPI_PATCHED="$REAPI/.reapi-abi-patched"
 if [ ! -f "$REAPI_PATCHED" ]; then
 python3 -c "
@@ -1013,32 +991,12 @@ fi
 fi
 
 if want client || want menu; then
-echo "== building client (cs16-client, crash handler) =="
-CLIENT_SRC="$REPO_ROOT/cs16-client"
+echo "== building client (bridge, crash handler) =="
+CLIENT_SRC="$REPO_ROOT/bridge"
 CLIENT_BUILD="$TMP/client-build"
-if [ -f "$CLIENT_SRC/.gitmodules" ]; then
-  if [ -d "$CLIENT_SRC/.git" ]; then
-    git -C "$CLIENT_SRC" submodule update --init --recursive 2>&1 | head -20 || true
-  else
-    echo "   cs16-client .git missing, fetching submodules manually"
-    for mod in "3rdparty/mainui_cpp|https://github.com/Velaron/mainui_cpp|4922113b7477d9073e9f483f46b0e10b3be888b7" "3rdparty/miniutl|https://github.com/FWGS/MiniUTL|048a416f4c54c501dfd728fd792bfdc9f2883f51"; do
-      IFS='|' read -r path url rev <<< "$mod"
-      if [ ! -f "$CLIENT_SRC/$path/CMakeLists.txt" ] && [ ! -f "$CLIENT_SRC/$path/README.md" ]; then
-        rm -rf "$CLIENT_SRC/$path"
-        git clone --depth 1 "$url" "$CLIENT_SRC/$path" 2>&1 | tail -2 || true
-        if [ -n "$rev" ]; then
-          git -C "$CLIENT_SRC/$path" fetch --depth 1 origin "$rev" 2>&1 | tail -1 || true
-          git -C "$CLIENT_SRC/$path" checkout "$rev" 2>&1 | tail -1 || true
-        fi
-        if [ -f "$CLIENT_SRC/$path/.gitmodules" ]; then
-          git -C "$CLIENT_SRC/$path" submodule update --init --recursive --depth 1 2>&1 | tail -2 || true
-        fi
-      fi
-    done
-  fi
-fi
+# bridge vendors mainui_cpp/miniutl as plain trees; nothing to fetch.
 if [ -d "$CLIENT_SRC/3rdparty/miniutl" ] && [ -d "$CLIENT_SRC/3rdparty/mainui_cpp/miniutl" ]; then
-  echo "   mainui: replacing miniutl submodule with client-compatible pin (048a416f)"
+  echo "   mainui: replacing miniutl with client-compatible pin (048a416f)"
   rm -rf "$CLIENT_SRC/3rdparty/mainui_cpp/miniutl"
   cp -a "$CLIENT_SRC/3rdparty/miniutl/." "$CLIENT_SRC/3rdparty/mainui_cpp/miniutl/"
 fi

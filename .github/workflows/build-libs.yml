@@ -19,7 +19,7 @@ permissions:
 
 env:
   BUNDLE_VERSION: ${{ github.event.inputs.version || github.ref_name || '1.10.0' }}
-  CS16_CLIENT_URL: https://github.com/Yoriva/bridge.git
+  BRIDGE_URL: https://github.com/Yoriva/bridge.git
 
 jobs:
   build-libs:
@@ -27,8 +27,6 @@ jobs:
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
       - name: Detect build type
         id: detect
@@ -119,14 +117,9 @@ jobs:
           SKIP_NATIVE=false
           NATIVE_SHA_OUT=$(git rev-parse HEAD)
           if [ "$NEEDS_LIBS" = "true" ]; then
-            UP_AMXX=$(git ls-remote https://github.com/alliedmodders/amxmodx.git HEAD 2>/dev/null | cut -f1)
-            UP_MM=$(git ls-remote https://github.com/Yoriva/metadroid.git HEAD 2>/dev/null | cut -f1)
-            UP_REAPI=$(git ls-remote https://github.com/rehlds/ReAPI.git HEAD 2>/dev/null | cut -f1)
-            UP_YAPB=$(git -C 3rdparty/yapb rev-parse HEAD 2>/dev/null)
-            UP_YAPB_UPSTREAM=$(git ls-remote https://github.com/yapb/yapb.git HEAD 2>/dev/null | cut -f1)
-            UP_RGDLL=$(git ls-remote https://github.com/Yoriva/ReGameDLL_CS.git fix/first-spawn-equip 2>/dev/null | cut -f1)
-            UP_JSON=$(python3 -c "import json; print(json.dumps({'amxmodx':'$UP_AMXX','metadroid':'$UP_MM','reapi':'$UP_REAPI','yapb':'$UP_YAPB','yapb_upstream':'$UP_YAPB_UPSTREAM','regamedll':'$UP_RGDLL'}))")
-            if [ "$GITHUB_REF_NAME" = "continuous" ] && [ -n "$UP_AMXX" ]; then
+            UP_BRIDGE=$(tr -d '[:space:]' < bridge.pin)
+            UP_JSON=$(python3 -c "import json; print(json.dumps({'bridge':'$UP_BRIDGE'}))")
+            if [ "$GITHUB_REF_NAME" = "continuous" ] && [ -n "$UP_BRIDGE" ]; then
               META_JSON=$(curl -fsSL --max-time 30 "https://github.com/${GITHUB_REPOSITORY}/releases/download/continuous/build-meta.json" 2>/dev/null || true)
               NATIVE_SHA=$(echo "$META_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin).get('native_sha',''))" 2>/dev/null || true)
               if [ -n "$NATIVE_SHA" ]; then
@@ -135,7 +128,7 @@ jobs:
               if [ -n "$NATIVE_SHA" ]; then
                 META_UP=$(echo "$META_JSON" | python3 -c "import json; print(json.dumps(json.load(sys.stdin).get('upstreams',{}),sort_keys=True))" 2>/dev/null || echo "")
                 CUR_UP=$(echo "$UP_JSON" | python3 -c "import json; print(json.dumps(json.load(sys.stdin),sort_keys=True))" 2>/dev/null || echo "")
-                DIFF_OUT=$(git diff --name-only "$NATIVE_SHA" HEAD -- android/ci patches cs16-client.pin cs16-client-launcher.patch 3rdparty .github/workflows/build-libs.yml 2>/dev/null || echo "DIFF-FAILED")
+                DIFF_OUT=$(git diff --name-only "$NATIVE_SHA" HEAD -- android/ci patches bridge.pin cs16-client-launcher.patch .github/workflows/build-libs.yml 2>/dev/null || echo "DIFF-FAILED")
                 if [ "$DIFF_OUT" != "DIFF-FAILED" ] && [ -z "$DIFF_OUT" ] && [ -n "$META_UP" ] && [ "$META_UP" = "$CUR_UP" ]; then
                   SKIP_NATIVE=true
                   NATIVE_SHA_OUT=$NATIVE_SHA
@@ -151,18 +144,17 @@ jobs:
           echo "native_sha_out=$NATIVE_SHA_OUT" >> "$GITHUB_OUTPUT"
           echo "Native skip: $SKIP_NATIVE (native_sha: $NATIVE_SHA_OUT)"
 
-      - name: Fetch cs16-client
+      - name: Fetch bridge
         if: steps.detect.outputs.needs_libs == 'true'
         shell: bash
         run: |
-          PIN=$(tr -d '[:space:]' < cs16-client.pin)
-          [ -n "$PIN" ] || { echo "::error::cs16-client.pin is empty"; exit 1; }
-          git clone "$CS16_CLIENT_URL" cs16-client
-          git -C cs16-client fetch origin "$PIN" 2>/dev/null || git -C cs16-client fetch origin
-          git -C cs16-client checkout "$PIN"
-          git -C cs16-client submodule update --init --recursive
-          GOT=$(git -C cs16-client rev-parse HEAD)
-          [ "$GOT" = "$PIN" ] || { echo "::error::cs16-client is $GOT, pin says $PIN"; exit 1; }
+          PIN=$(tr -d '[:space:]' < bridge.pin)
+          [ -n "$PIN" ] || { echo "::error::bridge.pin is empty"; exit 1; }
+          git clone "$BRIDGE_URL" bridge
+          git -C bridge fetch origin "$PIN" 2>/dev/null || git -C bridge fetch origin
+          git -C bridge checkout "$PIN"
+          GOT=$(git -C bridge rev-parse HEAD)
+          [ "$GOT" = "$PIN" ] || { echo "::error::bridge is $GOT, pin says $PIN"; exit 1; }
 
       - name: Set up Android SDK/NDK tooling
         if: steps.detect.outputs.needs_libs == 'true'
@@ -290,14 +282,11 @@ jobs:
           RGDLL="$GITHUB_WORKSPACE/rgdll-src"
           rm -rf "$RGDLL"
           mkdir -p "$RGDLL"
-          RGDLL_BRANCH=fix/first-spawn-equip
-          curl -fsSL "https://api.github.com/repos/Yoriva/ReGameDLL_CS/commits/$RGDLL_BRANCH" \
-            | python3 -c 'import json,sys; print(json.load(sys.stdin)["sha"][:12])' \
+          cp -a "$GITHUB_WORKSPACE/bridge/3rdparty/ReGameDLL_CS-yoriva/." "$RGDLL/"
+          git -C "$GITHUB_WORKSPACE/bridge" rev-parse "HEAD:3rdparty/ReGameDLL_CS-yoriva" \
             > "$GITHUB_WORKSPACE/rgdll-sha" \
             || echo unknown > "$GITHUB_WORKSPACE/rgdll-sha"
-          echo "regamedll $RGDLL_BRANCH -> $(cat "$GITHUB_WORKSPACE/rgdll-sha")"
-          curl -fsSL "https://codeload.github.com/Yoriva/ReGameDLL_CS/tar.gz/refs/heads/$RGDLL_BRANCH" \
-            | tar -xz -C "$RGDLL" --strip-components=1
+          echo "regamedll (vendored in bridge) -> $(cat "$GITHUB_WORKSPACE/rgdll-sha")"
           python3 - "$RGDLL" <<'PY'
           import glob, os, sys
           root = sys.argv[1]
@@ -436,20 +425,17 @@ jobs:
           done
 
           PRODUCER_ARGS=()
-          sub_sha() {
+          tree_sha() {
             local path="$1" out
-            out="$(git rev-parse --verify --quiet "HEAD:$path" 2>/dev/null || true)"
+            out="$(git -C bridge rev-parse --verify --quiet "HEAD:$path" 2>/dev/null || true)"
             [ -n "$out" ] && echo "$out" || echo "unknown"
           }
-          dir_sha() {
-            local path="$1" out
-            out="$(git -C "$path" rev-parse --verify --quiet HEAD 2>/dev/null || true)"
-            [ -n "$out" ] && echo "$out" || echo "unknown"
-          }
-          PRODUCER_ARGS+=(--producer "cs16-client=$(dir_sha cs16-client)")
-          PRODUCER_ARGS+=(--producer "amxmodx=$(sub_sha 3rdparty/amxmodx)")
-          PRODUCER_ARGS+=(--producer "metadroid=$(sub_sha 3rdparty/metadroid)")
-          PRODUCER_ARGS+=(--producer "yapb=$(sub_sha 3rdparty/yapb)")
+          PRODUCER_ARGS+=(--producer "bridge=$(git -C bridge rev-parse HEAD)")
+          PRODUCER_ARGS+=(--producer "amxmodx=$(tree_sha 3rdparty/amxmodx)")
+          PRODUCER_ARGS+=(--producer "amxmodx-cell64=$(tree_sha 3rdparty/amxmodx-cell64)")
+          PRODUCER_ARGS+=(--producer "metadroid=$(tree_sha 3rdparty/metadroid)")
+          PRODUCER_ARGS+=(--producer "yapb=$(tree_sha 3rdparty/yapb-amxx)")
+          PRODUCER_ARGS+=(--producer "reapi=$(tree_sha 3rdparty/reapi)")
           if [ -f "$GITHUB_WORKSPACE/rgdll-sha" ]; then
             PRODUCER_ARGS+=(--producer "regamedll=$(cat "$GITHUB_WORKSPACE/rgdll-sha")")
           fi
@@ -483,9 +469,7 @@ jobs:
             [ -f /tmp/amxx-addons.zip ] && unzip -qo /tmp/amxx-addons.zip -d "$GITHUB_WORKSPACE" || true
           fi
           if [ -d "$GITHUB_WORKSPACE/addons" ]; then
-            rm -rf "$GITHUB_WORKSPACE/yapb-upstream"
-            git clone --depth 1 https://github.com/yapb/yapb.git "$GITHUB_WORKSPACE/yapb-upstream"
-            YAPB_SRC="$GITHUB_WORKSPACE/yapb-upstream/cfg/addons/yapb"
+            YAPB_SRC="$GITHUB_WORKSPACE/bridge/3rdparty/yapb/cfg/addons/yapb"
             YAPB_DEST="$GITHUB_WORKSPACE/addons/yapb"
             [ -d "$YAPB_SRC" ] || { echo "::error::upstream YaPB addons directory missing at $YAPB_SRC"; exit 1; }
             YAPB_BACKUP="$GITHUB_WORKSPACE/.yapb-data-backup"
@@ -506,11 +490,10 @@ jobs:
             # carry an older include set than the shipped module (e.g. API 3
             # includes with an API 5 module), which stamps plugins with the
             # wrong API major and makes them fail to load.
-            REAPI_ROOT="$GITHUB_WORKSPACE/src/reapi"
+            REAPI_ROOT="$GITHUB_WORKSPACE/bridge/3rdparty/reapi"
             if [ ! -d "$REAPI_ROOT/reapi/extra/amxmodx/scripting/include" ]; then
-              REAPI_ROOT="/tmp/reapi-upstream"
-              rm -rf "$REAPI_ROOT"
-              git clone -q --depth 1 https://github.com/rehlds/ReAPI.git "$REAPI_ROOT"
+              echo "::error::vendored ReAPI missing at $REAPI_ROOT"
+              exit 1
             fi
             if [ ! -f "$REAPI_ROOT/reapi/version/reapi_version.inc" ]; then
               rm -f "$REAPI_ROOT/reapi/version/reapi_version.inc" "$REAPI_ROOT/reapi/version/appversion.h"
@@ -532,7 +515,7 @@ jobs:
             echo "::notice::addons directory not found; keeping existing amxx-addons.zip in assets release"
           fi
 
-          ASSETS_DIR="$GITHUB_WORKSPACE/cs16-client/3rdparty/cs16client-extras"
+          ASSETS_DIR="$GITHUB_WORKSPACE/bridge/3rdparty/cs16client-extras"
           if [ ! -d "$ASSETS_DIR" ]; then
             echo "::error::client assets tree is missing at $ASSETS_DIR"
             exit 1

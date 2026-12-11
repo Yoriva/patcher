@@ -88,8 +88,7 @@ def stamp_for(name: str, sha: str, previous: dict, producer: str | None = None) 
     flaw.
 
     A producer stamp asks a better question: has anything that goes into this
-    library changed? The CI already knows, as the submodule commits and the
-    cs16-client pin. It is
+    library changed? The CI already knows, as the bridge tree commits. It is
     coarser than sha256 within a producer - an edit to the client dll marks the
     menu as new too - but it is never wrong in the direction that matters,
     which is marking a changed library as up to date.
@@ -154,11 +153,11 @@ def collect_entries(libdir: str, abi: str, previous: dict) -> list:
 
     client_name = f"libclient_android_{suffix}.so"
     add(client_name, f"lib/{abi}/{client_name}", False, "CS16Client client DLL (crash handler)",
-        producer="cs16-client")
+        producer="bridge")
 
     menu_name = f"libmenu_android_{suffix}.so"
     add(menu_name, f"lib/{abi}/{menu_name}", False, "CS16Client main menu (mainui_cpp)",
-        producer="cs16-client")
+        producer="bridge")
 
     libcs_name = "libcs_android_" + suffix + ".so"
     add(libcs_name, f"lib/{abi}/{libcs_name}", False, "ReGameDLL game DLL (first-spawn fix)",
@@ -186,7 +185,7 @@ def main():
         metavar="NAME=STAMP",
         help=(
             "id of the sources one group of libraries is built from, e.g. "
-            "cs16-client=<commit>. Repeatable. A file whose producer is listed is "
+            "bridge=<commit>. Repeatable. A file whose producer is listed is "
             "stamped from that id instead of from its sha256, because the build "
             "is not reproducible and identical sources keep changing the hash."
         ),

@@ -6,7 +6,7 @@ stages:
 variables:
   GIT_DEPTH: "50"
   CACHE_FALLBACK_KEY: "ccache-ndk-r25c"
-  CS16_CLIENT_URL: "https://github.com/Yoriva/bridge.git"
+  BRIDGE_URL: "https://github.com/Yoriva/bridge.git"
 
 build-release:
   stage: release
@@ -51,18 +51,14 @@ build-release:
       apt-get install -y -qq /tmp/gh.deb
       export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 
-      echo "== submodules =="
-      git submodule update --init --recursive
-
-      echo "== Fetch cs16-client =="
-      PIN=$(tr -d '[:space:]' < cs16-client.pin)
-      test -n "$PIN" || { echo "cs16-client.pin is empty"; exit 1; }
-      rm -rf cs16-client
-      git clone "$CS16_CLIENT_URL" cs16-client
-      git -C cs16-client fetch origin "$PIN" 2>/dev/null || git -C cs16-client fetch origin
-      git -C cs16-client checkout "$PIN"
-      git -C cs16-client submodule update --init --recursive
-      test "$(git -C cs16-client rev-parse HEAD)" = "$PIN" || { echo "cs16-client is not at the pin"; exit 1; }
+      echo "== Fetch bridge =="
+      PIN=$(tr -d '[:space:]' < bridge.pin)
+      test -n "$PIN" || { echo "bridge.pin is empty"; exit 1; }
+      rm -rf bridge
+      git clone "$BRIDGE_URL" bridge
+      git -C bridge fetch origin "$PIN" 2>/dev/null || git -C bridge fetch origin
+      git -C bridge checkout "$PIN"
+      test "$(git -C bridge rev-parse HEAD)" = "$PIN" || { echo "bridge is not at the pin"; exit 1; }
 
       MSG=$(git log -1 --pretty=%s)
       echo "Commit message: $MSG"
@@ -98,13 +94,8 @@ build-release:
       echo "APK build: $NEEDS_ANDROID | Libs build: $NEEDS_LIBS"
 
       if [ "$NEEDS_LIBS" = "true" ]; then
-        UP_AMXX=$(git ls-remote https://github.com/alliedmodders/amxmodx.git HEAD 2>/dev/null | cut -f1)
-        UP_MM=$(git ls-remote https://github.com/Yoriva/metadroid.git HEAD 2>/dev/null | cut -f1)
-        UP_REAPI=$(git ls-remote https://github.com/rehlds/ReAPI.git HEAD 2>/dev/null | cut -f1)
-        UP_YAPB=$(git -C 3rdparty/yapb rev-parse HEAD 2>/dev/null)
-        UP_YAPB_UPSTREAM=$(git ls-remote https://github.com/yapb/yapb.git HEAD 2>/dev/null | cut -f1)
-        UP_RGDLL=$(git ls-remote https://github.com/Yoriva/ReGameDLL_CS.git fix/first-spawn-equip 2>/dev/null | cut -f1)
-        UP_JSON=$(python3 -c "import json; print(json.dumps({'amxmodx':'$UP_AMXX','metadroid':'$UP_MM','reapi':'$UP_REAPI','yapb':'$UP_YAPB','yapb_upstream':'$UP_YAPB_UPSTREAM','regamedll':'$UP_RGDLL'}))")
+        UP_BRIDGE=$(tr -d '[:space:]' < bridge.pin)
+        UP_JSON=$(python3 -c "import json; print(json.dumps({'bridge':'$UP_BRIDGE'}))")
       else
         UP_JSON="{}"
       fi
@@ -112,7 +103,7 @@ build-release:
 
       SKIP_NATIVE=false
       NATIVE_SHA_OUT=$(git rev-parse HEAD)
-      if [ "$CONTINUOUS" = "true" ] && [ -n "${UP_AMXX:-}" ]; then
+      if [ "$CONTINUOUS" = "true" ] && [ -n "${UP_BRIDGE:-}" ]; then
         META_JSON=$(curl -fsSL --max-time 30 "https://github.com/$GH_REPO/releases/download/continuous/build-meta.json" 2>/dev/null || true)
         NATIVE_SHA=$(echo "$META_JSON" | python3 -c "import json,sys; print(json.load(sys.stdin).get('native_sha',''))" 2>/dev/null || true)
         if [ -n "$NATIVE_SHA" ]; then
@@ -121,7 +112,7 @@ build-release:
         if [ -n "$NATIVE_SHA" ]; then
           META_UP=$(echo "$META_JSON" | python3 -c "import json,sys; print(json.dumps(json.load(sys.stdin).get('upstreams',{}),sort_keys=True))" 2>/dev/null || echo "")
           CUR_UP=$(echo "$UP_JSON" | python3 -c "import json,sys; print(json.dumps(json.load(sys.stdin),sort_keys=True))" 2>/dev/null || echo "")
-          DIFF_OUT=$(git diff --name-only "$NATIVE_SHA" HEAD -- android/ci patches cs16-client.pin cs16-client-launcher.patch 3rdparty .github/workflows .gitlab-ci.yml 2>/dev/null || echo "DIFF-FAILED")
+          DIFF_OUT=$(git diff --name-only "$NATIVE_SHA" HEAD -- android/ci patches bridge.pin cs16-client-launcher.patch .github/workflows .gitlab-ci.yml 2>/dev/null || echo "DIFF-FAILED")
           if [ "$DIFF_OUT" != "DIFF-FAILED" ] && [ -z "$DIFF_OUT" ] && [ -n "$META_UP" ] && [ "$META_UP" = "$CUR_UP" ]; then
             SKIP_NATIVE=true
             NATIVE_SHA_OUT=$NATIVE_SHA
@@ -249,13 +240,10 @@ build-release:
         RGDLL="$WS/rgdll-src"
         rm -rf "$RGDLL"
         mkdir -p "$RGDLL"
-        RGDLL_BRANCH=fix/first-spawn-equip
-        curl -fsSL "https://api.github.com/repos/Yoriva/ReGameDLL_CS/commits/$RGDLL_BRANCH" \
-          | python3 -c 'import json,sys; print(json.load(sys.stdin)["sha"][:12])' \
+        cp -a "$WS/bridge/3rdparty/ReGameDLL_CS-yoriva/." "$RGDLL/"
+        git -C "$WS/bridge" rev-parse "HEAD:3rdparty/ReGameDLL_CS-yoriva" \
           > "$WS/rgdll-sha" || echo unknown > "$WS/rgdll-sha"
-        echo "regamedll $RGDLL_BRANCH -> $(cat "$WS/rgdll-sha")"
-        curl -fsSL "https://codeload.github.com/Yoriva/ReGameDLL_CS/tar.gz/refs/heads/$RGDLL_BRANCH" \
-          | tar -xz -C "$RGDLL" --strip-components=1
+        echo "regamedll (vendored in bridge) -> $(cat "$WS/rgdll-sha")"
         python3 - "$RGDLL" <<'PY'
 import glob, os, sys
 root = sys.argv[1]
@@ -358,20 +346,17 @@ PY
         done
 
         PRODUCER_ARGS=()
-        sub_sha() {
+        tree_sha() {
           local path="$1" out
-          out="$(git rev-parse --verify --quiet "HEAD:$path" 2>/dev/null || true)"
+          out="$(git -C "$WS/bridge" rev-parse --verify --quiet "HEAD:$path" 2>/dev/null || true)"
           [ -n "$out" ] && echo "$out" || echo "unknown"
         }
-        dir_sha() {
-          local path="$1" out
-          out="$(git -C "$path" rev-parse --verify --quiet HEAD 2>/dev/null || true)"
-          [ -n "$out" ] && echo "$out" || echo "unknown"
-        }
-        PRODUCER_ARGS+=(--producer "cs16-client=$(dir_sha cs16-client)")
-        PRODUCER_ARGS+=(--producer "amxmodx=$(sub_sha 3rdparty/amxmodx)")
-        PRODUCER_ARGS+=(--producer "metadroid=$(sub_sha 3rdparty/metadroid)")
-        PRODUCER_ARGS+=(--producer "yapb=$(sub_sha 3rdparty/yapb)")
+        PRODUCER_ARGS+=(--producer "bridge=$(git -C "$WS/bridge" rev-parse HEAD)")
+        PRODUCER_ARGS+=(--producer "amxmodx=$(tree_sha 3rdparty/amxmodx)")
+        PRODUCER_ARGS+=(--producer "amxmodx-cell64=$(tree_sha 3rdparty/amxmodx-cell64)")
+        PRODUCER_ARGS+=(--producer "metadroid=$(tree_sha 3rdparty/metadroid)")
+        PRODUCER_ARGS+=(--producer "yapb=$(tree_sha 3rdparty/yapb-amxx)")
+        PRODUCER_ARGS+=(--producer "reapi=$(tree_sha 3rdparty/reapi)")
         if [ -f "$WS/rgdll-sha" ]; then
           PRODUCER_ARGS+=(--producer "regamedll=$(cat "$WS/rgdll-sha")")
         fi
@@ -398,11 +383,10 @@ PY
 
         cd "$WS"
         if [ -d "$WS/addons" ]; then
-          REAPI_ROOT="$WS/src/reapi"
+          REAPI_ROOT="$WS/bridge/3rdparty/reapi"
           if [ ! -d "$REAPI_ROOT/reapi/extra/amxmodx/scripting/include" ]; then
-            REAPI_ROOT="/tmp/reapi-upstream"
-            rm -rf "$REAPI_ROOT"
-            git clone -q --depth 1 https://github.com/rehlds/ReAPI.git "$REAPI_ROOT"
+            echo "ERROR: vendored ReAPI missing at $REAPI_ROOT"
+            exit 1
           fi
           if [ ! -f "$REAPI_ROOT/reapi/version/reapi_version.inc" ]; then
             rm -f "$REAPI_ROOT/reapi/version/reapi_version.inc" "$REAPI_ROOT/reapi/version/appversion.h"
@@ -420,7 +404,7 @@ PY
           zip -r amxx-addons.zip addons/ -x '*.gitignore' '*.git/*'
         fi
 
-        ASSETS_DIR="$WS/cs16-client/3rdparty/cs16client-extras"
+        ASSETS_DIR="$WS/bridge/3rdparty/cs16client-extras"
         if [ ! -d "$ASSETS_DIR" ]; then
           echo "ERROR: client assets tree is missing at $ASSETS_DIR"
           exit 1
@@ -510,22 +494,22 @@ PY
         echo "${APP_VERSION_NAME:-unknown}" > "$WS/version.txt"
         cat "$WS/version.txt"
 
-        if [ ! -d "$ANDROID_HOME/ndk/$(grep -oP 'ndkVersion\s*=\s*"\K[^"]+' cs16-client/android/app/build.gradle)" ]; then
-          CLIENT_NDK=$(grep -oP 'ndkVersion\s*=\s*"\K[^"]+' cs16-client/android/app/build.gradle)
+        if [ ! -d "$ANDROID_HOME/ndk/$(grep -oP 'ndkVersion\s*=\s*"\K[^"]+' bridge/android/app/build.gradle)" ]; then
+          CLIENT_NDK=$(grep -oP 'ndkVersion\s*=\s*"\K[^"]+' bridge/android/app/build.gradle)
           yes | "$SDKM" --sdk_root="$ANDROID_HOME" --licenses >/dev/null 2>&1 || true
           yes | "$SDKM" --sdk_root="$ANDROID_HOME" --install "ndk;$CLIENT_NDK" || true
         fi
-        CLIENT_NDK=$(grep -oP 'ndkVersion\s*=\s*"\K[^"]+' cs16-client/android/app/build.gradle)
+        CLIENT_NDK=$(grep -oP 'ndkVersion\s*=\s*"\K[^"]+' bridge/android/app/build.gradle)
         test -d "$ANDROID_HOME/ndk/$CLIENT_NDK" || {
           echo "client NDK $CLIENT_NDK is missing"; exit 1; }
 
         if [ -s cs16-client-launcher.patch ]; then
-          git apply --check cs16-client-launcher.patch \
-            || { echo "cs16-client-launcher.patch does not apply to $(cat cs16-client.pin)"; exit 1; }
-          git apply cs16-client-launcher.patch
+          git -C bridge apply --check "$WS/cs16-client-launcher.patch" \
+            || { echo "cs16-client-launcher.patch does not apply to $(cat bridge.pin)"; exit 1; }
+          git -C bridge apply "$WS/cs16-client-launcher.patch"
         fi
-        (cd cs16-client/android && ./gradlew --no-daemon assembleGitContinuous --stacktrace)
-        cp cs16-client/android/app/build/outputs/apk/git/continuous/app-git-continuous-unsigned.apk \
+        (cd bridge/android && ./gradlew --no-daemon assembleGitContinuous --stacktrace)
+        cp bridge/android/app/build/outputs/apk/git/continuous/app-git-continuous-unsigned.apk \
            "$WS/CS16Client-Android.apk"
         ls -lh "$WS/CS16Client-Android.apk"
       fi

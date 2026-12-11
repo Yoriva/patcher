@@ -28,7 +28,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, "..", ".."))
 
-API_PROXY = os.path.join(REPO, "cs16-client", "engine", "APIProxy.h")
+API_PROXY = os.path.join(REPO, "bridge", "engine", "APIProxy.h")
 FINGERPRINT = os.path.join(HERE, "engine_members.txt")
 
 

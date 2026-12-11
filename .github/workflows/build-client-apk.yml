@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 env:
-  CS16_CLIENT_URL: https://github.com/Yoriva/bridge.git
+  BRIDGE_URL: https://github.com/Yoriva/bridge.git
 
 jobs:
   build-client:
@@ -35,20 +35,19 @@ jobs:
             echo "::notice::no [client] marker in the commit message - skipping client build"
           fi
 
-      - name: Fetch cs16-client
+      - name: Fetch bridge
         if: steps.type.outputs.needs_client == 'true'
         shell: bash
         run: |
           set -euo pipefail
-          PIN=$(tr -d '[:space:]' < cs16-client.pin)
-          [ -n "$PIN" ] || { echo "::error::cs16-client.pin is empty"; exit 1; }
-          git clone "$CS16_CLIENT_URL" cs16-client
-          git -C cs16-client fetch origin "$PIN" 2>/dev/null || git -C cs16-client fetch origin
-          git -C cs16-client checkout "$PIN"
-          git -C cs16-client submodule update --init --recursive
-          GOT=$(git -C cs16-client rev-parse HEAD)
-          [ "$GOT" = "$PIN" ] || { echo "::error::cs16-client is $GOT, pin says $PIN"; exit 1; }
-          echo "cs16-client -> $GOT"
+          PIN=$(tr -d '[:space:]' < bridge.pin)
+          [ -n "$PIN" ] || { echo "::error::bridge.pin is empty"; exit 1; }
+          git clone "$BRIDGE_URL" bridge
+          git -C bridge fetch origin "$PIN" 2>/dev/null || git -C bridge fetch origin
+          git -C bridge checkout "$PIN"
+          GOT=$(git -C bridge rev-parse HEAD)
+          [ "$GOT" = "$PIN" ] || { echo "::error::bridge is $GOT, pin says $PIN"; exit 1; }
+          echo "bridge -> $GOT"
 
       - name: Set up JDK 17
         if: steps.type.outputs.needs_client == 'true'
@@ -63,7 +62,7 @@ jobs:
         run: |
           SDKMANAGER=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)
           [ -n "$SDKMANAGER" ] || SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          CLIENT_NDK=$(grep -oP 'ndkVersion\s*=\s*"\K[^"]+' cs16-client/android/app/build.gradle)
+          CLIENT_NDK=$(grep -oP 'ndkVersion\s*=\s*"\K[^"]+' bridge/android/app/build.gradle)
           if [ ! -d "$ANDROID_HOME/ndk/$CLIENT_NDK" ]; then
             yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
             echo "y" | "$SDKMANAGER" "ndk;$CLIENT_NDK" || true
@@ -73,7 +72,7 @@ jobs:
         if: steps.type.outputs.needs_client == 'true'
         shell: bash
         run: |
-          mkdir -p cs16-client/android/app/src/main/assets/keystore 2>/dev/null || true
+          mkdir -p bridge/android/app/src/main/assets/keystore 2>/dev/null || true
 
       - name: Apply launcher patch
         if: steps.type.outputs.needs_client == 'true'
@@ -81,13 +80,13 @@ jobs:
         run: |
           set -euo pipefail
           if [ -s "$GITHUB_WORKSPACE/cs16-client-launcher.patch" ]; then
-            git -C cs16-client apply --check "$GITHUB_WORKSPACE/cs16-client-launcher.patch"
-            git -C cs16-client apply "$GITHUB_WORKSPACE/cs16-client-launcher.patch"
+            git -C bridge apply --check "$GITHUB_WORKSPACE/cs16-client-launcher.patch"
+            git -C bridge apply "$GITHUB_WORKSPACE/cs16-client-launcher.patch"
           fi
 
       - name: Build the unsigned bridge APK
         if: steps.type.outputs.needs_client == 'true'
-        working-directory: cs16-client/android
+        working-directory: bridge/android
         run: |
           ./gradlew --no-daemon assembleGitContinuous --stacktrace
           cp app/build/outputs/apk/git/continuous/app-git-continuous-unsigned.apk \
