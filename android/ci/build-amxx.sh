@@ -124,6 +124,33 @@ print('   Trampolines.h patched for ARM64')
   fi
 fi
 
+# Xash3D 64-bit: same signed-offset issue as the ReAPI qstring.h patch
+# further below, but in the copies AMXX core/modules and metadroid
+# include (HLSDK dlls/util.h via extdll.h, metadroid's vendored
+# dlls/util.h). STRING(gpGlobals->mapname) in CLog::MapChange
+# segfaults in vsnprintf/strlen whenever the engine string sits
+# below the game string pool and the offset is negative. Must run
+# before the core (line ~196) and metadroid compiles. Idempotent.
+for _util in "$HLSDK/dlls/util.h" "$METAMOD_R/metamod/include/dlls/util.h"; do
+  if [ -f "$_util" ]; then
+    python3 -c "
+import re, sys
+p = sys.argv[1]
+d = open(p).read()
+orig = d
+d = re.sub(r'\(unsigned int\)\(offset\)', '(int)(offset)', d)
+d = d.replace('((uint64)(str) - (uint64)(STRING(0)))', '((int)((const char *)(str) - STRING(0)))')
+if d == orig and '(int)(offset)' not in d:
+    sys.exit('ERROR: util.h STRING macro not found in ' + p)
+if d != orig:
+    open(p, 'w').write(d)
+    print('   patched ' + p + ' STRING/MAKE_STRING for signed Xash64 offsets')
+else:
+    print('   ' + p + ' STRING/MAKE_STRING already signed')
+" "$_util"
+  fi
+done
+
 DEFS=(
   -Dstricmp=strcasecmp
   -Dstrnicmp=strncasecmp
